@@ -1,4 +1,4 @@
-# Architecture Deep-Dive & Interview Guide
+# Engineering FAQ
 
 Use this guide when walking through Kite's dual-index architecture, ingestion safety, and RRF search trade-offs.
 

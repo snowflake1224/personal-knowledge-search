@@ -3,7 +3,7 @@
 ![System Architecture](diagrams/architecture.svg)
 ![Ingestion & Hybrid RRF Pipeline](diagrams/ingestion-and-hybrid-rrf.svg)
 
-See also: [Algorithms & RRF Deep-Dive](algorithms-and-rrf.md) · [Architecture Interview Guide](interview-guide.md)
+See also: [Algorithms & RRF Deep-Dive](algorithms-and-rrf.md) · [Engineering FAQ](engineering-faq.md)
 
 ## System context
 
