@@ -21,7 +21,7 @@
 
   <rect width="1100" height="540" fill="url(#bg2)"/>
   <text x="34" y="40" class="t">Ingestion Deduplication, Chunking &amp; Reciprocal Rank Fusion (RRF)</text>
-  <text x="34" y="60" class="s">Exact SHA-256 + 64-bit SimHash intake · Heading-aware 220/35 chunking · Dual-index k=60 hybrid retrieval</text>
+  <text x="34" y="60" class="s">Exact SHA-256 + 64-bit SimHash intake &#183; Heading-aware 220/35 chunking &#183; Dual-index k=60 hybrid retrieval</text>
 
   <!-- Left Half: Write Path -->
   <rect x="34" y="84" width="504" height="422" class="card"/>
@@ -29,11 +29,11 @@
 
   <rect x="52" y="132" width="468" height="62" class="node"/>
   <text x="68" y="155" class="bt">1. Intake Dedup &amp; Commit First</text>
-  <text x="68" y="175" class="bs">SHA-256 unique(owner_id, sha256) -&gt; 409 · SimHash Hamming &lt;= 3 flagged</text>
+  <text x="68" y="175" class="bs">SHA-256 unique(owner_id, sha256) -&gt; 409 &#183; SimHash Hamming &lt;= 3 flagged</text>
 
   <rect x="52" y="212" width="468" height="62" class="node"/>
   <text x="68" y="235" class="bt">2. Parser Dispatch &amp; Heading-Aware Windowing</text>
-  <text x="68" y="255" class="bs">PDF sig/2000pg · HTML/JSON bookmarks · 220-word chunks + 35w overlap</text>
+  <text x="68" y="255" class="bs">PDF sig/2000pg &#183; HTML/JSON bookmarks &#183; 220-word chunks + 35w overlap</text>
 
   <rect x="52" y="292" width="468" height="62" class="node"/>
   <text x="68" y="315" class="bt">3. CPU Embedding &amp; Transactional pgvector Write</text>

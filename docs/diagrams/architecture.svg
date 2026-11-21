@@ -23,8 +23,8 @@
   </defs>
 
   <rect width="1120" height="620" fill="url(#bg)"/>
-  <text x="34" y="40" class="t">Kite (SD-4)  Hybrid Personal Knowledge Search Engine</text>
-  <text x="34" y="60" class="s">FastAPI Ingestion &amp; RRF Search · Celery + FastEmbed BGE-small-en-v1.5 (CPU) · Meilisearch Lexical + pgvector HNSW Cosine</text>
+  <text x="34" y="40" class="t">Kite (SD-4) &#8212; Hybrid Personal Knowledge Search Engine</text>
+  <text x="34" y="60" class="s">FastAPI Ingestion &amp; RRF Search &#183; Celery + FastEmbed BGE-small-en-v1.5 (CPU) &#183; Meilisearch Lexical + pgvector HNSW Cosine</text>
 
   <!-- Row 1: Client + API -->
   <rect x="34" y="84" width="1052" height="150" class="zone"/>
@@ -32,13 +32,13 @@
   <rect x="52" y="122" width="246" height="94" class="box"/>
   <text x="68" y="144" class="bt">Next.js 14 Web UI</text>
   <text x="68" y="162" class="bs">Search (hybrid/kw/sem)</text>
-  <text x="68" y="179" class="bs">Documents · Import · Alerts</text>
+  <text x="68" y="179" class="bs">Documents &#183; Import &#183; Alerts</text>
   <text x="68" y="196" class="bs">JWT Auth + Admin Rebuild</text>
 
   <rect x="326" y="122" width="368" height="94" class="box"/>
   <text x="342" y="144" class="bt">FastAPI API + Prometheus (/metrics)</text>
   <text x="342" y="162" class="bs">Owner isolation via HS256 JWT sub claim</text>
-  <text x="342" y="179" class="bs">Upload &lt;=50MiB · SHA-256 exact dedup (409)</text>
+  <text x="342" y="179" class="bs">Upload &lt;=50MiB &#183; SHA-256 exact dedup (409)</text>
   <text x="342" y="196" class="bs">64-bit SimHash near-dup candidates (d &lt;= 3)</text>
 
   <rect x="722" y="122" width="346" height="94" class="box-db"/>
@@ -76,15 +76,15 @@
   <text x="50" y="464" class="zl">3. Persistent Storage, Vector Index, Lexical Projection &amp; Telemetry</text>
   <rect x="52" y="482" width="250" height="88" class="box-db"/>
   <text x="68" y="504" class="bt">PostgreSQL 16 + pgvector</text>
-  <text x="68" y="522" class="bs">users · documents · chunks</text>
+  <text x="68" y="522" class="bs">users &#183; documents &#183; chunks</text>
   <text x="68" y="539" class="bs">HNSW vector_cosine_ops (384d)</text>
-  <text x="68" y="556" class="bs">saved_searches · alerts</text>
+  <text x="68" y="556" class="bs">saved_searches &#183; alerts</text>
 
   <rect x="320" y="482" width="246" height="88" class="box-db"/>
   <text x="336" y="504" class="bt">Meilisearch v1.11</text>
   <text x="336" y="522" class="bs">Rebuildable lexical projection</text>
   <text x="336" y="539" class="bs">Filter: owner_id, source_type,</text>
-  <text x="336" y="556" class="bs">updated_at · ordered task queue</text>
+  <text x="336" y="556" class="bs">updated_at &#183; ordered task queue</text>
 
   <rect x="584" y="482" width="236" height="88" class="box"/>
   <text x="600" y="504" class="bt">Redis 7 &amp; Local Blobs</text>
