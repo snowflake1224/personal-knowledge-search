@@ -10,7 +10,7 @@ Use this guide when walking through Kite's dual-index architecture, ingestion sa
 
 ---
 
-## 2. Core Technical Interview Q&A
+## 2. Core Technical Q&A
 
 ### Q1: Why store authoritative chunks + vectors in PostgreSQL/pgvector alongside Meilisearch instead of using a vector DB only?
 - Postgres holds authoritative relational ownership (`users`, `documents`, `chunks`, `saved_searches`, `alerts`), HNSW vector cosine search, and transactional version control in a single durable ACID engine.
