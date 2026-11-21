@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" role="img" aria-label="Kite Personal Knowledge Search Architecture">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111a34"/>
+    </linearGradient>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <style>
+      .t { font: 700 20px 'Inter', 'Segoe UI', system-ui, sans-serif; fill: #f8fafc; }
+      .s { font: 400 12px 'Inter', 'Segoe UI', system-ui, sans-serif; fill: #94a3b8; }
+      .zone { fill: #131c36; stroke: #293b66; stroke-width: 1.5; rx: 14; }
+      .zl { font: 700 11px 'Inter', 'Segoe UI', system-ui, sans-serif; letter-spacing: 0.08em; fill: #38bdf8; text-transform: uppercase; }
+      .box { fill: #1b284c; stroke: #3b82f6; stroke-width: 1.3; rx: 10; }
+      .box-db { fill: #132c37; stroke: #10b981; stroke-width: 1.4; rx: 10; }
+      .box-warn { fill: #252042; stroke: #f59e0b; stroke-width: 1.3; rx: 10; }
+      .bt { font: 600 13px 'Inter', 'Segoe UI', system-ui, sans-serif; fill: #f1f5f9; }
+      .bs { font: 400 11px 'JetBrains Mono', monospace; fill: #94a3b8; }
+      .e { stroke: #38bdf8; stroke-width: 1.6; fill: none; marker-end: url(#arr); }
+      .ed { stroke: #f59e0b; stroke-width: 1.4; stroke-dasharray: 5 4; fill: none; marker-end: url(#arr); }
+    </style>
+  </defs>
+
+  <rect width="1120" height="620" fill="url(#bg)"/>
+  <text x="34" y="40" class="t">Kite (SD-4)  Hybrid Personal Knowledge Search Engine</text>
+  <text x="34" y="60" class="s">FastAPI Ingestion &amp; RRF Search · Celery + FastEmbed BGE-small-en-v1.5 (CPU) · Meilisearch Lexical + pgvector HNSW Cosine</text>
+
+  <!-- Row 1: Client + API -->
+  <rect x="34" y="84" width="1052" height="150" class="zone"/>
+  <text x="50" y="106" class="zl">1. Client Workspace &amp; API Boundary (:43100 / :48000)</text>
+  <rect x="52" y="122" width="246" height="94" class="box"/>
+  <text x="68" y="144" class="bt">Next.js 14 Web UI</text>
+  <text x="68" y="162" class="bs">Search (hybrid/kw/sem)</text>
+  <text x="68" y="179" class="bs">Documents · Import · Alerts</text>
+  <text x="68" y="196" class="bs">JWT Auth + Admin Rebuild</text>
+
+  <rect x="326" y="122" width="368" height="94" class="box"/>
+  <text x="342" y="144" class="bt">FastAPI API + Prometheus (/metrics)</text>
+  <text x="342" y="162" class="bs">Owner isolation via HS256 JWT sub claim</text>
+  <text x="342" y="179" class="bs">Upload &lt;=50MiB · SHA-256 exact dedup (409)</text>
+  <text x="342" y="196" class="bs">64-bit SimHash near-dup candidates (d &lt;= 3)</text>
+
+  <rect x="722" y="122" width="346" height="94" class="box-db"/>
+  <text x="738" y="144" class="bt">Hybrid Search &amp; RRF Fusion (k=60)</text>
+  <text x="738" y="162" class="bs">60s owner-scoped Redis query cache</text>
+  <text x="738" y="179" class="bs">Pulls 3*limit lexical + 3*limit cosine</text>
+  <text x="738" y="196" class="bs">HTML-escaped &lt;mark&gt; snippet highlights</text>
+
+  <!-- Row 2: Async Pipeline -->
+  <rect x="34" y="260" width="1052" height="156" class="zone"/>
+  <text x="50" y="282" class="zl">2. Asynchronous Indexing, Deduplication &amp; Saved-Search Alert Loop</text>
+  <rect x="52" y="298" width="320" height="100" class="box-warn"/>
+  <text x="68" y="320" class="bt">Celery Worker (index_document)</text>
+  <text x="68" y="338" class="bs">SELECT ... FOR UPDATE version check</text>
+  <text x="68" y="355" class="bs">Parse PDF / Netscape HTML / JSON / MD</text>
+  <text x="68" y="372" class="bs">Heading-aware 220w chunks (35w overlap)</text>
+  <text x="68" y="389" class="bs">FastEmbed 384-dim normalized vectors</text>
+
+  <rect x="400" y="298" width="320" height="100" class="box-warn"/>
+  <text x="416" y="320" class="bt">Cache Invalidation &amp; Delete Path</text>
+  <text x="416" y="338" class="bs">Delete chunks -&gt; add Meili documents</text>
+  <text x="416" y="355" class="bs">Redis SCAN search:{owner}:* delete</text>
+  <text x="416" y="372" class="bs">Exponential backoff retry (max_retries=4)</text>
+  <text x="416" y="389" class="bs">Admin /admin/rebuild resets projection</text>
+
+  <rect x="748" y="298" width="320" height="100" class="box"/>
+  <text x="764" y="320" class="bt">Celery Beat (Every 300s)</text>
+  <text x="764" y="338" class="bs">Evaluates saved_searches (alerts=true)</text>
+  <text x="764" y="355" class="bs">Scans updated_at &gt; last_alerted_at</text>
+  <text x="764" y="372" class="bs">Queries Meili per ready doc</text>
+  <text x="764" y="389" class="bs">ON CONFLICT DO NOTHING unique alert</text>
+
+  <!-- Row 3: Durable Stores -->
+  <rect x="34" y="442" width="1052" height="148" class="zone"/>
+  <text x="50" y="464" class="zl">3. Persistent Storage, Vector Index, Lexical Projection &amp; Telemetry</text>
+  <rect x="52" y="482" width="250" height="88" class="box-db"/>
+  <text x="68" y="504" class="bt">PostgreSQL 16 + pgvector</text>
+  <text x="68" y="522" class="bs">users · documents · chunks</text>
+  <text x="68" y="539" class="bs">HNSW vector_cosine_ops (384d)</text>
+  <text x="68" y="556" class="bs">saved_searches · alerts</text>
+
+  <rect x="320" y="482" width="246" height="88" class="box-db"/>
+  <text x="336" y="504" class="bt">Meilisearch v1.11</text>
+  <text x="336" y="522" class="bs">Rebuildable lexical projection</text>
+  <text x="336" y="539" class="bs">Filter: owner_id, source_type,</text>
+  <text x="336" y="556" class="bs">updated_at · ordered task queue</text>
+
+  <rect x="584" y="482" width="236" height="88" class="box"/>
+  <text x="600" y="504" class="bt">Redis 7 &amp; Local Blobs</text>
+  <text x="600" y="522" class="bs">Celery broker/results (AOF)</text>
+  <text x="600" y="539" class="bs">60s search response cache</text>
+  <text x="600" y="556" class="bs">UUID-named blobs (/app/data)</text>
+
+  <rect x="838" y="482" width="230" height="88" class="box"/>
+  <text x="854" y="504" class="bt">Prometheus &amp; Grafana</text>
+  <text x="854" y="522" class="bs">API + Meili metrics scrape</text>
+  <text x="854" y="539" class="bs">Provisioned Prom datasource</text>
+  <text x="854" y="556" class="bs">Cloud Run TF starter baseline</text>
+
+  <path d="M 298 168 L 326 168" class="e"/>
+  <path d="M 694 168 L 722 168" class="e"/>
+  <path d="M 480 216 L 212 298" class="ed"/>
+  <path d="M 372 348 L 400 348" class="e"/>
+  <path d="M 212 398 L 177 482" class="e"/>
+  <path d="M 260 398 L 443 482" class="e"/>
+  <path d="M 885 216 L 470 482" class="e"/>
+  <path d="M 840 216 L 200 482" class="e"/>
+  <path d="M 880 398 L 480 482" class="ed"/>
+</svg>

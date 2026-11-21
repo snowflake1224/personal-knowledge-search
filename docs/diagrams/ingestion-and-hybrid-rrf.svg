@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 540" role="img" aria-label="Kite Ingestion Deduplication and Hybrid RRF Retrieval">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#131b35"/>
+    </linearGradient>
+    <marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <style>
+      .t { font: 700 19px 'Inter', 'Segoe UI', system-ui, sans-serif; fill: #f8fafc; }
+      .s { font: 400 12px 'Inter', 'Segoe UI', system-ui, sans-serif; fill: #94a3b8; }
+      .card { fill: #11182d; stroke: #25345c; stroke-width: 1.4; rx: 12; }
+      .node { fill: #192446; stroke: #3b82f6; stroke-width: 1.3; rx: 8; }
+      .ok { fill: #132e35; stroke: #10b981; stroke-width: 1.4; rx: 8; }
+      .bt { font: 600 13px 'Inter', 'Segoe UI', system-ui, sans-serif; fill: #f8fafc; }
+      .bs { font: 400 11px 'JetBrains Mono', monospace; fill: #94a3b8; }
+      .e { stroke: #38bdf8; stroke-width: 1.6; fill: none; marker-end: url(#a2); }
+    </style>
+  </defs>
+
+  <rect width="1100" height="540" fill="url(#bg2)"/>
+  <text x="34" y="40" class="t">Ingestion Deduplication, Chunking &amp; Reciprocal Rank Fusion (RRF)</text>
+  <text x="34" y="60" class="s">Exact SHA-256 + 64-bit SimHash intake · Heading-aware 220/35 chunking · Dual-index k=60 hybrid retrieval</text>
+
+  <!-- Left Half: Write Path -->
+  <rect x="34" y="84" width="504" height="422" class="card"/>
+  <text x="52" y="114" class="bt">A. Write &amp; Async Indexing Pipeline</text>
+
+  <rect x="52" y="132" width="468" height="62" class="node"/>
+  <text x="68" y="155" class="bt">1. Intake Dedup &amp; Commit First</text>
+  <text x="68" y="175" class="bs">SHA-256 unique(owner_id, sha256) -&gt; 409 · SimHash Hamming &lt;= 3 flagged</text>
+
+  <rect x="52" y="212" width="468" height="62" class="node"/>
+  <text x="68" y="235" class="bt">2. Parser Dispatch &amp; Heading-Aware Windowing</text>
+  <text x="68" y="255" class="bs">PDF sig/2000pg · HTML/JSON bookmarks · 220-word chunks + 35w overlap</text>
+
+  <rect x="52" y="292" width="468" height="62" class="node"/>
+  <text x="68" y="315" class="bt">3. CPU Embedding &amp; Transactional pgvector Write</text>
+  <text x="68" y="335" class="bs">BAAI/bge-small-en-v1.5 (384d) -&gt; replace Chunk rows (FOR UPDATE ver)</text>
+
+  <rect x="52" y="372" width="468" height="62" class="ok"/>
+  <text x="68" y="395" class="bt">4. Rebuildable Meilisearch Projection &amp; Cache Purge</text>
+  <text x="68" y="415" class="bs">Delete stale chunks -&gt; ordered add_documents -&gt; Redis SCAN del</text>
+
+  <text x="52" y="468" class="bs">Guarantee: Celery never observes uncommitted rows; retries delete &amp; re-upsert</text>
+  <text x="52" y="486" class="bs">safely via Meilisearch ordered task queue and expected_version guard.</text>
+
+  <path d="M 286 194 L 286 212" class="e"/>
+  <path d="M 286 274 L 286 292" class="e"/>
+  <path d="M 286 354 L 286 372" class="e"/>
+
+  <!-- Right Half: Read Path -->
+  <rect x="562" y="84" width="504" height="422" class="card"/>
+  <text x="580" y="114" class="bt">B. Hybrid Search &amp; Reciprocal Rank Fusion (k = 60)</text>
+
+  <rect x="580" y="132" width="468" height="58" class="node"/>
+  <text x="596" y="155" class="bt">1. Owner-Scoped Query Normalization &amp; Cache Check</text>
+  <text x="596" y="175" class="bs">key = sha256([owner_id, query, mode, sorted_filters]) (60s TTL)</text>
+
+  <rect x="580" y="210" width="224" height="90" class="node"/>
+  <text x="594" y="233" class="bt">2a. Lexical (Meili)</text>
+  <text x="594" y="253" class="bs">Top 3*limit candidates</text>
+  <text x="594" y="270" class="bs">Filter: owner_id AND</text>
+  <text x="594" y="287" class="bs">source/time bounds</text>
+
+  <rect x="824" y="210" width="224" height="90" class="node"/>
+  <text x="838" y="233" class="bt">2b. Semantic (pgvec)</text>
+  <text x="838" y="253" class="bs">Top 3*limit via HNSW</text>
+  <text x="838" y="270" class="bs">cosine_distance on</text>
+  <text x="838" y="287" class="bs">status = 'ready' docs</text>
+
+  <rect x="580" y="320" width="468" height="78" class="ok"/>
+  <text x="596" y="343" class="bt">3. Rank Fusion &amp; Deterministic Tie-Breaking</text>
+  <text x="596" y="363" class="bs">score(cid) = sum_{L in {lex, sem}} 1 / (60 + rank_L(cid))</text>
+  <text x="596" y="381" class="bs">Sorted by (-score, cid) -&gt; eliminates BM25 vs cosine scale mismatch</text>
+
+  <rect x="580" y="416" width="468" height="68" class="node"/>
+  <text x="596" y="439" class="bt">4. XSS-Safe Snippet Highlighting</text>
+  <text x="596" y="459" class="bs">html.escape() BEFORE inserting &lt;mark&gt; around +/-180-char window</text>
+
+  <path d="M 730 190 L 692 210" class="e"/>
+  <path d="M 898 190 L 936 210" class="e"/>
+  <path d="M 692 300 L 750 320" class="e"/>
+  <path d="M 936 300 L 870 320" class="e"/>
+  <path d="M 814 398 L 814 416" class="e"/>
+</svg>

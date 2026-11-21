@@ -1,5 +1,10 @@
 # High- and low-level design
 
+![System Architecture](diagrams/architecture.svg)
+![Ingestion & Hybrid RRF Pipeline](diagrams/ingestion-and-hybrid-rrf.svg)
+
+See also: [Algorithms & RRF Deep-Dive](algorithms-and-rrf.md) · [Architecture Interview Guide](interview-guide.md)
+
 ## System context
 
 The browser calls FastAPI with a short-lived bearer JWT. FastAPI is the sole authorization boundary

@@ -51,5 +51,10 @@ cd web && npm install && npm run build
 docker compose config --quiet
 ```
 
-See `docs/architecture.md`, `docs/low-level-design.md`, `docs/security.md`,
-`docs/runbook.md`, and `infra/terraform/README.md`.
+See `docs/architecture.md`, `docs/low-level-design.md`, `docs/algorithms-and-rrf.md`,
+`docs/interview-guide.md`, `docs/security.md`, `docs/runbook.md`, and `infra/terraform/README.md`.
+
+## Architecture Diagrams
+
+![Kite System Architecture](docs/diagrams/architecture.svg)
+![Ingestion Deduplication & Hybrid RRF Flow](docs/diagrams/ingestion-and-hybrid-rrf.svg)
