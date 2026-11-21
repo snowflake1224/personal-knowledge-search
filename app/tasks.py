@@ -169,13 +169,13 @@ async def _evaluate_alerts():
             if updated_after:
                 stmt = stmt.where(
                     Document.updated_at >= datetime.fromisoformat(
-                        updated_after.replace("Z", "+00:00")
+                        updated_after
                     )
                 )
             if updated_before:
                 stmt = stmt.where(
                     Document.updated_at <= datetime.fromisoformat(
-                        updated_before.replace("Z", "+00:00")
+                        updated_before
                     )
                 )
             if saved.last_alerted_at:

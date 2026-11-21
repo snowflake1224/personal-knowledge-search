@@ -42,7 +42,7 @@ class Document(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-    chunks: Mapped[list["Chunk"]] = relationship(cascade="all, delete-orphan")
+    chunks: Mapped[list[Chunk]] = relationship(cascade="all, delete-orphan")
 
 
 class Chunk(Base):
