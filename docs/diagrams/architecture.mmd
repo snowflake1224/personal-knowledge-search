@@ -1,0 +1,38 @@
+flowchart LR
+    subgraph Client["Next.js Web UI (:43100)"]
+        UI["Search · Documents · Import · Alerts · Admin Tabs"]
+    end
+
+    subgraph API["FastAPI Boundary (:48000)"]
+        AUTH["HS256 JWT Auth (bcrypt)"]
+        ING["Ingest (SHA-256 exact dedup + 64-bit SimHash <=3) -> Blob"]
+        SEARCH["/search (keyword | semantic | hybrid RRF k=60 + 60s Redis cache)"]
+    end
+
+    subgraph Workers["Celery Workers & Beat"]
+        W["index_document / delete_from_index (heading-chunk 220w/35w + FastEmbed BGE-small)"]
+        BEAT["evaluate_alerts (every 300s -> Meili check -> Alert insert)"]
+    end
+
+    subgraph Stores["Data & Search Stores"]
+        PG[("PostgreSQL 16 + pgvector (HNSW vector(384) cosine)")]
+        MEILI[("Meilisearch v1.11 (lexical chunks index, owner_id filter)")]
+        REDIS[("Redis 7 (Celery broker + 60s search cache)")]
+        BLOB[("Local Blob Volume (UUID blobs)")]
+    end
+
+    UI -->|JWT Bearer| AUTH
+    UI --> ING
+    UI --> SEARCH
+    ING -->|commit metadata & blob| PG
+    ING -->|write bytes| BLOB
+    ING -->|enqueue doc_id| REDIS
+    REDIS --> W
+    W -->|parse PDF/HTML/MD + replace chunks| PG
+    W -->|delete-then-upsert projection| MEILI
+    W -->|SCAN search:owner:* del| REDIS
+    SEARCH -->|cache check/store| REDIS
+    SEARCH -->|lexical top-3N| MEILI
+    SEARCH -->|cosine top-3N| PG
+    BEAT --> PG
+    BEAT --> MEILI

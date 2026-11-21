@@ -1,0 +1,20 @@
+flowchart TD
+    IN([Import / Note Request]) --> HASH[Compute SHA-256 + 64-bit token SimHash]
+    HASH --> DUP{Exact owner+SHA-256 exists?}
+    DUP -- yes --> R409([409 Conflict: exact_duplicate])
+    DUP -- no --> WRITE[Write UUID blob + commit queued Document row]
+    WRITE --> QUEUE[Enqueue Celery index_document doc_id, version]
+    QUEUE --> PARSE[Parse PDF / HTML bookmark / JSON bookmark / MD / code]
+    PARSE --> CHUNK[Heading-aware split: 220-word window, 35-word overlap]
+    CHUNK --> EMB[FastEmbed BAAI/bge-small-en-v1.5 384d CPU embeddings]
+    EMB --> DB["Replace Postgres Chunk rows (tx) + HNSW vector"]
+    DB --> MEILI["Meilisearch: delete stale doc chunks -> upsert new chunks"]
+    MEILI --> READY["Set Document ready + Redis SCAN owner cache delete"]
+
+    Q([GET /search?q&mode=hybrid]) --> CACHE{Redis search:owner:hash hit?}
+    CACHE -- yes --> HIT([Return cached payload cached=true])
+    CACHE -- no --> KW["Meilisearch top 3*limit (owner_id + source + time)"]
+    CACHE -- no --> SEM["pgvector HNSW cosine top 3*limit (ready + owner_id)"]
+    KW --> RRF["Reciprocal Rank Fusion: score += 1 / (60 + rank)"]
+    SEM --> RRF
+    RRF --> SNIP["Escape HTML + insert &lt;mark&gt; window -> Cache 60s"]

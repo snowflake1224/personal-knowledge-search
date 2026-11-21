@@ -27,6 +27,11 @@ testpaths = ["tests"]
 line-length = 100
 target-version = "py311"
 
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+  "fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query",
+]
+
 [tool.setuptools.packages.find]
 include = ["app*"]
 exclude = ["db*", "ops*", "web*", "data*", "infra*", "tests*"]

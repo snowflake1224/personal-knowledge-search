@@ -1,7 +1,6 @@
 """Offline golden relevance checks for the fusion/ranking contract."""
 from app.services import reciprocal_rank_fusion
 
-
 GOLDEN = [
     {
         "query": "postgres vector index",

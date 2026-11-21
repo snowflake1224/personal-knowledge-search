@@ -113,13 +113,13 @@ def highlight(text: str, query: str, radius: int = 180) -> str:
     terms = [x for x in re.findall(r"\w+", query) if len(x) > 1]
     if not terms:
         return escape(text[: radius * 2])
-    match = re.search("|".join(map(re.escape, terms)), text, re.I)
+    match = re.search("|".join(map(re.escape, terms)), text, re.IGNORECASE)
     start = max(0, (match.start() if match else 0) - radius)
     snippet = escape(text[start : start + radius * 2])
     for term in sorted(terms, key=len, reverse=True):
         safe_term = escape(term)
         snippet = re.sub(
-            f"({re.escape(safe_term)})", r"<mark>\1</mark>", snippet, flags=re.I
+            f"({re.escape(safe_term)})", r"<mark>\1</mark>", snippet, flags=re.IGNORECASE
         )
     return snippet
 
