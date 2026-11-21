@@ -1,0 +1,94 @@
+name: sd4-knowledge-search
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: sd4
+      POSTGRES_USER: sd4
+      POSTGRES_PASSWORD: sd4-local-only
+    ports: ["${POSTGRES_PORT:-45432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data, ./db/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U sd4"], interval: 5s, timeout: 3s, retries: 20}
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    ports: ["${REDIS_PORT:-46379}:6379"]
+    volumes: [redisdata:/data]
+    healthcheck: {test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 3s, retries: 20}
+  meilisearch:
+    image: getmeili/meilisearch:v1.11
+    environment:
+      MEILI_ENV: development
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-local-dev-change-me}
+      MEILI_EXPERIMENTAL_ENABLE_METRICS: "true"
+    ports: ["${MEILI_PORT:-47700}:7700"]
+    volumes: [meilidata:/meili_data]
+  api:
+    build: .
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sd4:sd4-local-only@postgres:5432/sd4
+      REDIS_URL: redis://redis:6379/0
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-local-dev-change-me}
+      JWT_SECRET: ${JWT_SECRET:-local-dev-change-this-secret}
+      CORS_ORIGINS: http://localhost:${WEB_PORT:-43100}
+      BLOB_DIR: /app/data/blobs
+      EMBEDDING_CACHE_DIR: /app/data/models
+      DETERMINISTIC_EMBEDDINGS: ${DETERMINISTIC_EMBEDDINGS:-false}
+    ports: ["${API_PORT:-48000}:8000"]
+    volumes: [blobs:/app/data/blobs, modelcache:/app/data/models]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      meilisearch: {condition: service_started}
+  worker:
+    build: .
+    command: celery -A app.tasks.celery worker --loglevel=INFO --concurrency=2
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sd4:sd4-local-only@postgres:5432/sd4
+      REDIS_URL: redis://redis:6379/0
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-local-dev-change-me}
+      JWT_SECRET: ${JWT_SECRET:-local-dev-change-this-secret}
+      BLOB_DIR: /app/data/blobs
+      EMBEDDING_CACHE_DIR: /app/data/models
+      DETERMINISTIC_EMBEDDINGS: ${DETERMINISTIC_EMBEDDINGS:-false}
+    volumes: [blobs:/app/data/blobs, modelcache:/app/data/models]
+    depends_on:
+      api: {condition: service_healthy}
+  beat:
+    build: .
+    command: celery -A app.tasks.celery beat --loglevel=INFO
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sd4:sd4-local-only@postgres:5432/sd4
+      REDIS_URL: redis://redis:6379/0
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-local-dev-change-me}
+      JWT_SECRET: ${JWT_SECRET:-local-dev-change-this-secret}
+    depends_on:
+      api: {condition: service_healthy}
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_URL: "http://localhost:${API_PORT:-48000}"
+    environment: {NEXT_PUBLIC_API_URL: "http://localhost:${API_PORT:-48000}"}
+    ports: ["${WEB_PORT:-43100}:3000"]
+    depends_on:
+      api: {condition: service_healthy}
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports: ["${PROMETHEUS_PORT:-49090}:9090"]
+    volumes: [./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+  grafana:
+    image: grafana/grafana:11.2.2
+    ports: ["${GRAFANA_PORT:-43001}:3000"]
+    environment: {GF_SECURITY_ADMIN_PASSWORD: sd4-local-admin}
+    volumes: [grafanadata:/var/lib/grafana, ./ops/grafana:/etc/grafana/provisioning:ro]
+volumes: {pgdata: {}, redisdata: {}, meilidata: {}, blobs: {}, modelcache: {}, grafanadata: {}}

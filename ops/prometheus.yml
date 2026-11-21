@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: sd4-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]
+  - job_name: meilisearch
+    metrics_path: /metrics
+    authorization:
+      credentials: local-dev-change-me
+    static_configs:
+      - targets: ["meilisearch:7700"]
