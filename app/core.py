@@ -10,10 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-    database_url: str = "postgresql+asyncpg://sd4:sd4@localhost:45432/sd4"
+    database_url: str = "postgresql+asyncpg://sd4:sd4-local-only@localhost:45432/sd4"
     redis_url: str = "redis://localhost:46379/0"
-    meili_url: str = "http://localhost:47700"
-    meili_master_key: str = "local-dev-change-me"
     jwt_secret: str = "local-dev-change-this-secret"
     blob_dir: str = "./data/blobs"
     embedding_model: str = "BAAI/bge-small-en-v1.5"

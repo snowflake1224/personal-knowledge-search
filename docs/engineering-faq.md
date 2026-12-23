@@ -1,29 +1,65 @@
 # Engineering FAQ
 
-Use this guide when walking through Kite's dual-index architecture, ingestion safety, and RRF search trade-offs.
+## Short summary
 
----
+A multi-user document search service. FastAPI stores documents in Postgres and queues indexing
+jobs on Celery. The worker parses each document, splits it into heading-aware chunks, embeds them
+locally on the CPU, and writes chunk text, a weighted full-text vector and an embedding into one
+Postgres table in a single transaction. Search runs Postgres full-text search, pgvector HNSW
+search, or both merged with Reciprocal Rank Fusion. A 40-query evaluation measures each mode.
 
-## 1. 60-Second Elevator Pitch
+## Why keep keyword and vector search in Postgres instead of a search engine plus a vector store?
 
-> Kite is a private multi-user personal knowledge search platform built with FastAPI, Next.js, Celery, PostgreSQL/pgvector, Meilisearch, and Redis. Every note, PDF, source file, and bookmark export is deduplicated per owner (SHA-256 + 64-bit SimHash), queued after Postgres commits, parsed asynchronously into heading-aware 220-word chunks with 35-word overlap, embedded locally on CPU with `BAAI/bge-small-en-v1.5`, and projected into both a pgvector HNSW index and a rebuildable Meilisearch index merged via Reciprocal Rank Fusion (`k=60`).
+With two stores, every document change is a dual write with no shared transaction, so one index
+can lag behind or keep deleted documents. With both in Postgres the chunk row carries its text,
+`tsvector` and embedding, and one commit updates all three. The cost is weaker lexical features
+than a dedicated engine (no typo tolerance, no BM25), which is acceptable for a personal corpus.
+An earlier version used Meilisearch and needed rebuild tooling to repair drift; moving to Postgres
+removed that class of bug.
 
----
+## How do retries and out-of-order jobs avoid corrupting a document?
 
-## 2. Core Technical Q&A
+Each job carries the version it was queued for. The worker takes a row lock with
+`SELECT ... FOR UPDATE` and returns `stale` if the version changed. Chunk replacement (delete old,
+insert new) happens in the same transaction, so a retry repeats the same work and a failure leaves
+the previous chunks in place.
 
-### Q1: Why store authoritative chunks + vectors in PostgreSQL/pgvector alongside Meilisearch instead of using a vector DB only?
-- Postgres holds authoritative relational ownership (`users`, `documents`, `chunks`, `saved_searches`, `alerts`), HNSW vector cosine search, and transactional version control in a single durable ACID engine.
-- Meilisearch excels at typo-tolerant prefix/lexical matching and highlighted full-text search, and is treated strictly as a **rebuildable projection** (`POST /admin/rebuild`). A worker crash can leave Meilisearch momentarily behind, never leaking cross-tenant rows because every query enforces `owner_id = "<jwt_sub>"`.
+## Why RRF instead of a weighted sum of scores?
 
-### Q2: How do out-of-order updates or retries avoid corrupting a document's version in Celery?
-- `index_document(document_id, expected_version)` locks the document row via `SELECT ... FOR UPDATE`, returns immediately if `doc.version != expected_version`, replaces Postgres chunks cleanly within the transaction, and then submits `delete_documents(filter='document_id = ...')` followed by `add_documents(...)` to Meilisearch (which processes per-index tasks sequentially).
+`ts_rank_cd` values and cosine similarities have unrelated ranges that move with query length and
+corpus. A weighted sum needs labelled data to tune and drifts. RRF only uses ranks, needs no
+tuning beyond `k = 60`, and rewards results both methods agree on.
 
-### Q3: Why RRF (`k=60`) instead of normalizing BM25 + cosine scores?
-- Cosine similarity clusters narrowly (e.g. `0.72–0.88`) while lexical relevance scores vary wildly across query token counts and corpus sizes. RRF depends purely on ordinal ranks, requires zero labeled training data to tune weights, and rewards consensus chunks cleanly.
+## What was the subtle bug with filtered vector search?
 
-### Q4: How do you prevent stored XSS from malicious Markdown/HTML imports or file names?
-- Bookmarks and HTML exports are stripped to plain anchor text/URL pairs using BeautifulSoup during parsing, PDFs enforce `%PDF-` header signature + page (`2,000`) and extracted-text (`20 MB`) bounds, and `highlight()` calls `html.escape()` on the raw chunk window **before** wrapping query terms in `<mark>`.
+An HNSW scan returns about `ef_search` (40) nearest candidates, and the `owner_id` filter runs
+afterwards. If another user owns the 40 nearest chunks, the filter removes all of them and the query
+returns nothing. pgvector 0.8's iterative scan continues past the first batch. The test suite has a
+case with 60 close chunks for one user and 1 distant chunk for another. It forces the HNSW plan and
+fails if the iterative scan is turned off.
 
-### Q5: What breaks first when moving this Docker Compose topology to Google Cloud Run (`infra/terraform/main.tf`)?
-- First, local blob files (`/tmp/blobs` on Cloud Run) are ephemeral — `app/main.py` and `app/tasks.py` must swap to a GCS/S3 blob store. Second, Meilisearch requires persistent SSD disk so it cannot run on stateless Cloud Run (host on durable GCE/GKE inside VPC). Third, `app/db.py` should switch worker engines to `NullPool` or synchronous `psycopg` so repeated `asyncio.run()` calls in Celery tasks never share an `AsyncEngine` pool across event loops.
+A second issue appeared while writing that test: ordering by `distance, id` stops Postgres from
+using the HNSW index at all, because the index can only produce the distance order. The tiebreaker
+was removed.
+
+## Why does each Celery task create its own database engine?
+
+Celery tasks are synchronous, so each one runs the async code with `asyncio.run()`, which opens and
+closes an event loop. asyncpg connections are bound to their loop, so a pool shared across tasks
+would hand out connections from closed loops. A per-task unpooled engine avoids that at the cost of
+one connection setup per task, which is small next to parsing and embedding.
+
+## How is stored XSS prevented?
+
+Bookmark HTML is reduced to title and URL text by BeautifulSoup during parsing. Snippets are
+HTML-escaped before `<mark>` tags are added. PDFs must start with `%PDF-`, and are limited to 2,000
+pages and 20 MB of extracted text.
+
+## What would you change for production?
+
+- Object storage for blobs.
+- A transactional outbox for job publishing.
+- An external identity provider instead of local registration with symmetric JWT signing.
+- Rate limiting on login.
+- Sandboxed parsing with CPU and memory limits.
+- Recall monitoring for HNSW (`ef_search` tuning) as the table grows.

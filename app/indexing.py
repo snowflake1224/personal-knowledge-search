@@ -1,0 +1,83 @@
+"""Parse, chunk, embed and store one document version. Called by the Celery task and the evaluator."""
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Literal
+
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from .core import embeddings, hamming, simhash
+from .db import Chunk, Document
+from .services import chunk_text, parse_content
+
+Outcome = Literal["indexed", "missing", "stale"]
+
+# Title outranks the section heading, which outranks the body text.
+FILL_SEARCH_VECTORS = text(
+    """
+    UPDATE chunks c
+    SET search_vector =
+          setweight(to_tsvector('english', d.title), 'A')
+       || setweight(to_tsvector('english', coalesce(c.heading, '')), 'B')
+       || setweight(to_tsvector('english', c.content), 'C')
+    FROM documents d
+    WHERE d.id = c.document_id AND c.document_id = :document_id
+    """
+)
+
+
+async def index_document(
+    db: AsyncSession, document_id: uuid.UUID, expected_version: int | None = None
+) -> Outcome:
+    """
+    Replaces the document's chunks in one transaction, so search sees either the old version or
+    the new one, never a mix. The row lock serialises two workers indexing the same document, and
+    a task queued for an older version is skipped once a newer version exists.
+    """
+    doc = await db.scalar(select(Document).where(Document.id == document_id).with_for_update())
+    if not doc:
+        return "missing"
+    if expected_version is not None and doc.version != expected_version:
+        await db.rollback()
+        return "stale"
+    version = doc.version
+    try:
+        data = Path(doc.blob_path).read_bytes()
+        content, parser_metadata = parse_content(data, doc.title, source_type=doc.source_type)
+        doc.simhash = simhash(content)
+        others = (
+            await db.scalars(
+                select(Document).where(Document.owner_id == doc.owner_id, Document.id != doc.id)
+            )
+        ).all()
+        near_duplicates = [
+            {"id": str(o.id), "title": o.title, "distance": hamming(doc.simhash, o.simhash)}
+            for o in others
+            if hamming(doc.simhash, o.simhash) <= 3
+        ]
+        parts = chunk_text(content)
+        vectors = embeddings([p["content"] for p in parts])
+        await db.execute(delete(Chunk).where(Chunk.document_id == doc.id))
+        db.add_all(
+            Chunk(document_id=doc.id, owner_id=doc.owner_id, version=version, position=i,
+                  embedding=vector, metadata_={}, **part)
+            for i, (part, vector) in enumerate(zip(parts, vectors, strict=True))
+        )
+        await db.flush()
+        await db.execute(FILL_SEARCH_VECTORS, {"document_id": doc.id})
+        doc.metadata_ = {**doc.metadata_, "parser": parser_metadata, "near_duplicates": near_duplicates}
+        doc.status, doc.error = "ready", None
+        await db.commit()
+        return "indexed"
+    except Exception as exc:
+        # Undo the partial chunk replacement, then record the failure on the same version.
+        await db.rollback()
+        await db.execute(
+            update(Document)
+            .where(Document.id == document_id, Document.version == version)
+            .values(status="failed", error=str(exc)[:2000])
+        )
+        await db.commit()
+        raise

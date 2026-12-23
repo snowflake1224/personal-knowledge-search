@@ -1,55 +1,67 @@
 # Low-level design
 
-## Modules and boundaries
+## Modules
 
-`app/main.py` is the HTTP boundary. It validates typed request data, resolves JWT identity, applies
-owner predicates, persists metadata, and publishes document IDs rather than document contents.
-`app/tasks.py` is the asynchronous consistency boundary. Its idempotent indexing task reads the
-authoritative blob and current document version, replaces PostgreSQL chunks, then replaces the
-Meilisearch projection. `app/services.py` contains deterministic parsing, chunking, highlighting,
-cache-key, and ranking functions. `app/core.py` owns configuration, hashing, SimHash, and the
-FastEmbed adapter. `app/db.py` is the ORM model and connection factory.
+| Module | Contents |
+|---|---|
+| `app/main.py` | HTTP routes, JWT identity, ownership checks, ingestion, version replacement, search endpoint, metrics middleware |
+| `app/indexing.py` | `index_document(db, id, expected_version)`: lock, parse, chunk, embed, replace chunks, fill `tsvector`, mark ready or failed |
+| `app/search.py` | `keyword_search`, `semantic_search`, `search` (hybrid fusion), shared owner and filter scoping |
+| `app/tasks.py` | Celery app and the `index_document` task wrapper |
+| `app/cache.py` | Redis search cache; every error is treated as a miss |
+| `app/services.py` | Parsing, chunking, RRF, snippet highlighting, cache keys (pure functions) |
+| `app/core.py` | Settings, embedding adapter, SHA-256, SimHash, Hamming distance |
+| `app/db.py` | ORM models, schema creation, the API engine and the per-task worker engine |
 
-## Lifecycle and failure semantics
+## Document lifecycle
 
-A document moves `queued -> ready` or `queued -> failed`. Upload commits the row and local blob before
-publishing the Celery message. A retry deletes and recreates chunks, then submits a Meilisearch
-delete-by-filter followed by add operations; Meilisearch serializes tasks for an index. Updating a
-note increments `version`, replaces the blob, and queues the same idempotent path. Manual reindex
-keeps the version and rebuilds derived data. Delete first removes the owner-scoped authoritative row
-and blob, then asynchronously deletes lexical records. The lexical projection can always be rebuilt.
+`queued -> ready` or `queued -> failed`. A new version (`PUT /documents/{id}` or
+`POST /documents/{id}/versions`) increments `version`, writes the new blob to a temporary file and
+renames it into place, commits, deletes the old blob and queues indexing for the new version.
+Reindex keeps the version. Delete removes the row (chunks cascade), then the blob, then the owner's
+cached searches.
 
-PostgreSQL and Meilisearch do not share a transaction. A worker crash can therefore leave a stale
-lexical projection until retry or rebuild, but it cannot expose another owner's records because
-every lexical query includes `owner_id`. Redis cache entries expire after 60 seconds and are
-invalidated for the owner when indexing finishes or deletion reaches the projection. Cache outages
-do not fail durable indexing.
+## Indexing transaction
 
-## Parsing, chunking, and deduplication
+```text
+SELECT ... FROM documents WHERE id = :id FOR UPDATE
+if version != expected_version: rollback, return "stale"
+parse blob -> chunks -> embeddings
+DELETE FROM chunks WHERE document_id = :id
+INSERT chunks (content, heading, embedding, ...)
+UPDATE chunks SET search_vector = setweight(title,'A') || setweight(heading,'B') || setweight(content,'C')
+UPDATE documents SET status = 'ready', metadata = ...
+COMMIT
+```
 
-Raw SHA-256 is unique per owner and protects exact byte identity. A signed 64-bit token SimHash is
-computed at intake and recomputed over extracted text by the worker. Documents within Hamming
-distance three are reported as candidates, not automatically discarded. PDF pages are extracted
-with pypdf. Netscape HTML and Chrome/Firefox-style JSON bookmark trees are flattened to title/URL
-text. Other Markdown, text, and source files use replacement-safe UTF-8 decoding.
+The row lock serialises two workers indexing the same document. On any error the transaction rolls
+back (old chunks stay searchable) and the document is marked `failed` with the error, but only if
+its version is unchanged. Celery retries the task up to 4 times with exponential backoff, and
+acknowledges a message only after the task finishes (`acks_late`), so a worker crash redelivers it.
 
-Markdown headings delimit sections. Each section is divided into 220-word windows with 35-word
-overlap. Empty documents fail validation or produce no chunks. FastEmbed
-`BAAI/bge-small-en-v1.5` emits 384-dimensional CPU vectors. Tests explicitly substitute stable
-hashing vectors; production defaults never use that fallback.
+## Worker database access
 
-## Retrieval contract
+Each Celery task calls `asyncio.run()`, which creates and then closes an event loop. An asyncpg
+connection is tied to the loop that opened it, so a pooled engine shared between tasks would hand a
+later task a connection from a closed loop. `worker_sessionmaker()` therefore creates an unpooled
+engine per task and disposes it at the end.
 
-Keyword search asks Meilisearch for three times the requested limit. Semantic search asks pgvector
-for the same candidate count ordered by cosine distance. Both support owner, source type, and
-updated-time bounds. Hybrid mode performs reciprocal-rank fusion with `k=60`, deterministic ID
-tie-breaking, then truncates. The API escapes source text before adding `<mark>` elements and returns
-bounded snippets. The cache key includes owner, normalized filters, query, and mode.
+## Search queries
 
-## Scheduled alerts and operations
+Both paths share one scoping function: `chunks.owner_id = :owner`, `documents.owner_id = :owner`,
+`documents.status = 'ready'`, plus the optional source-type and updated-time filters.
 
-Celery Beat evaluates enabled saved searches every five minutes. It only considers ready documents
-updated after the search watermark, honors saved source filters, and creates in-app alert rows for
-lexical matches. Operators use document reindex for isolated repair and admin rebuild after schema,
-model, or projection loss. Prometheus records request count and latency; Grafana is provisioned with
-Prometheus. The runbook defines backup, restore, queue, parser, database, and secret incidents.
+- **Keyword:** `search_vector @@ websearch_to_tsquery('english', :q)`, ordered by `ts_rank_cd`.
+  `websearch_to_tsquery` accepts any input (quotes, `or`, `-term`) without syntax errors. All terms
+  must appear in the same chunk.
+- **Semantic:** `SET LOCAL hnsw.iterative_scan = strict_order`, then `ORDER BY embedding <=> :vector`.
+  The ORDER BY has no tiebreaker column, because any extra sort key stops Postgres from using the
+  HNSW index. A query with no word characters has a zero vector; it returns no semantic hits
+  instead of NaN distances.
+- **Hybrid:** each path returns 3 x limit chunks; RRF merges them by rank.
+
+## Cache
+
+The key is `search:{owner}:{sha256(owner, query, mode, filters, limit)}`, with a 60-second TTL. The
+worker and the delete endpoint remove `search:{owner}:*` after a change. Redis calls use 0.5-second
+timeouts and any Redis error becomes a miss, so an outage slows search down but does not fail it.

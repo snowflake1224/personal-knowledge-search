@@ -1,38 +1,33 @@
 flowchart LR
-    subgraph Client["Next.js Web UI (:43100)"]
-        UI["Search · Documents · Import · Alerts · Admin Tabs"]
+    subgraph Client["Next.js web UI (:43100)"]
+        UI["Search · Documents · Import · Admin"]
     end
 
-    subgraph API["FastAPI Boundary (:48000)"]
-        AUTH["HS256 JWT Auth (bcrypt)"]
-        ING["Ingest (SHA-256 exact dedup + 64-bit SimHash <=3) -> Blob"]
-        SEARCH["/search (keyword | semantic | hybrid RRF k=60 + 60s Redis cache)"]
+    subgraph API["FastAPI (:48000)"]
+        AUTH["JWT auth (bcrypt passwords)"]
+        ING["Ingest: SHA-256 exact dedup, SimHash near-duplicate report, blob write"]
+        SEARCH["/search: keyword | semantic | hybrid (RRF k=60), 60 s Redis cache"]
     end
 
-    subgraph Workers["Celery Workers & Beat"]
-        W["index_document / delete_from_index (heading-chunk 220w/35w + FastEmbed BGE-small)"]
-        BEAT["evaluate_alerts (every 300s -> Meili check -> Alert insert)"]
+    subgraph Worker["Celery worker"]
+        W["index_document(id, version): parse, chunk 220/35 words, embed (bge-small, CPU), replace chunks"]
     end
 
-    subgraph Stores["Data & Search Stores"]
-        PG[("PostgreSQL 16 + pgvector (HNSW vector(384) cosine)")]
-        MEILI[("Meilisearch v1.11 (lexical chunks index, owner_id filter)")]
-        REDIS[("Redis 7 (Celery broker + 60s search cache)")]
-        BLOB[("Local Blob Volume (UUID blobs)")]
+    subgraph Stores["Storage"]
+        PG[("PostgreSQL 16 + pgvector 0.8: documents, chunks, HNSW index, tsvector GIN index")]
+        REDIS[("Redis 7: Celery broker + search cache")]
+        BLOB[("Blob volume")]
     end
 
-    UI -->|JWT Bearer| AUTH
+    UI -->|Bearer JWT| AUTH
     UI --> ING
     UI --> SEARCH
-    ING -->|commit metadata & blob| PG
+    ING -->|commit queued row| PG
     ING -->|write bytes| BLOB
-    ING -->|enqueue doc_id| REDIS
+    ING -->|publish id after commit| REDIS
     REDIS --> W
-    W -->|parse PDF/HTML/MD + replace chunks| PG
-    W -->|delete-then-upsert projection| MEILI
-    W -->|SCAN search:owner:* del| REDIS
-    SEARCH -->|cache check/store| REDIS
-    SEARCH -->|lexical top-3N| MEILI
-    SEARCH -->|cosine top-3N| PG
-    BEAT --> PG
-    BEAT --> MEILI
+    W -->|read| BLOB
+    W -->|one transaction: lock row, replace chunks + vectors + tsvector| PG
+    W -->|invalidate owner cache| REDIS
+    SEARCH -->|cache get/put| REDIS
+    SEARCH -->|full-text + vector queries| PG

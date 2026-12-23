@@ -14,8 +14,6 @@ web/out/
 *.tsbuildinfo
 coverage/
 *.log
-.terraform/
-*.tfstate*
-crash.log
+*.egg-info/
 
 project-description/

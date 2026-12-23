@@ -1,49 +1,48 @@
 # Operations runbook
 
-## Service objectives and signals
+## Signals
 
-Target 99.9% API availability, p95 cached search below 250 ms, p95 uncached hybrid search below
-1.5 seconds, and 99% of imports ready within five minutes. Alert on API 5xx rate, search latency,
-Celery queue age, failed document count, Postgres connections/disk, Redis memory/evictions,
-Meilisearch health/disk, and worker restarts. Prometheus scrapes API and Meilisearch; provisioned
-Grafana uses it as the default data source.
+- `/metrics` exposes `sd4_http_requests_total` (by method, route, status) and
+  `sd4_http_request_duration_seconds`.
+- Watch API 5xx rate and search latency, documents stuck in `queued`, the count of `failed`
+  documents, Celery queue length in Redis, Postgres connections and disk, and worker restarts.
 
 ## Routine operation
 
-- Start: `docker compose up -d --build`; inspect `docker compose ps`.
-- Stop without data loss: `docker compose down`. Never add `-v` unless intentionally destroying all
-  local data.
-- Logs: `docker compose logs --since=15m api worker beat meilisearch`.
-- Backup: stop writes or take consistent Postgres `pg_dump`, copy the blob volume, and snapshot
-  Meilisearch. Record the embedding model and app version. Test restore quarterly.
-- Upgrade: back up, review migration, deploy database-compatible code, run migration, roll workers,
-  then web/API. Rebuild only when index schema or embedding model changes.
+- Start: `docker compose up -d --build`, then `docker compose ps`.
+- Stop without losing data: `docker compose down`. Adding `-v` deletes all volumes.
+- Logs: `docker compose logs --since=15m api worker`.
+- Backup: `pg_dump` the database and copy the blob volume at the same point in time. Record the
+  embedding model name with the backup.
+- Upgrade: back up, run `alembic upgrade head` (the API container does this on start), restart
+  workers, then the API and web.
 
 ## Incidents
 
-Failed imports: inspect `documents.error` and worker logs. Validate source file locally, correct the
-parser/resource limit, set status to queued, and re-run `index_document`. Repeated failures should
-enter a dead-letter workflow rather than retry forever.
+**Import stuck in `queued`.** The job was lost between commit and publish, or the worker is down.
+Check `docker compose ps worker` and the logs, then `POST /documents/{id}/reindex`.
 
-Search misses: confirm document is ready, chunks exist, Meilisearch contains its ids, and owner/source
-filters match. Compare keyword and semantic modes. If Postgres is correct but lexical data is stale,
-run admin rebuild. Preserve evidence before rebuild when diagnosing data loss.
+**Import `failed`.** Read `documents.error` and the worker log. Fix the file or the parser limit,
+then reindex. Celery already retried the task up to 4 times.
 
-Queue backlog: check Redis availability and queue depth, then worker memory/CPU. Scale worker
-replicas gradually; each process loads the embedding model. Avoid high concurrency that swaps.
+**Search misses a document.** Confirm the document is `ready` and has chunks
+(`GET /documents/{id}` shows `chunk_count`). Compare keyword and semantic modes: keyword needs every
+term in one chunk, semantic needs related meaning. Check the source-type and date filters.
 
-Postgres saturation: identify long queries and pool exhaustion. Reduce API concurrency, stop rebuilds,
-and confirm the HNSW/owner indexes. Do not kill migrations blindly.
+**Redis down.** Search keeps working with no cache (0.5-second timeout per call), and new imports
+cannot be queued until Redis is back. Afterwards, reindex documents left in `queued`.
 
-Meilisearch unavailable: semantic mode remains conceptually available but hybrid currently returns an
-error; restore Meilisearch, then rebuild the lexical projection. A future enhancement should degrade
-hybrid to semantic with an explicit warning.
+**Postgres slow.** Look for long queries and pool exhaustion. Confirm the plan for semantic queries
+still uses `ix_chunks_embedding` (`EXPLAIN`). Pause admin rebuilds.
 
-Compromised secret: revoke ingress, rotate JWT and service credentials, restart every consumer,
-invalidate sessions, inspect audit/network logs, and notify affected users per policy.
+**Embedding model change.** Requires a new vector column and index, then `POST /admin/rebuild`.
+Do not mix vectors from two models.
 
-## Recovery verification
+**Leaked secret.** Rotate `JWT_SECRET` (this logs out every user) and database credentials,
+restart all services, and review access logs.
 
-Restore into an isolated environment, compare document/chunk counts and hashes, perform known golden
-queries, verify owner isolation, open random blobs, and run fixture E2E. A Postgres-only restore is
-not complete without blobs; Meilisearch may be rebuilt from Postgres and blobs.
+## Restore check
+
+Restore into an isolated environment. Compare document and chunk counts. Run
+`scripts/evaluate.py` against a scratch database and the test suite. Open a sample of blobs.
+A database restore without the matching blobs is incomplete.

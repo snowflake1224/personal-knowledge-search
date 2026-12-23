@@ -1,58 +1,60 @@
-# High- and low-level design
+# Architecture
 
-![System Architecture](diagrams/architecture.svg)
-![Ingestion & Hybrid RRF Pipeline](diagrams/ingestion-and-hybrid-rrf.svg)
+Diagrams: [system](diagrams/architecture.mmd), [ingestion and hybrid search](diagrams/ingestion-and-hybrid-rrf.mmd).
+See also: [low-level design](low-level-design.md), [retrieval algorithms](algorithms-and-rrf.md).
 
-See also: [Algorithms & RRF Deep-Dive](algorithms-and-rrf.md) · [Engineering FAQ](engineering-faq.md)
+## Components
 
-## System context
+| Component | Responsibility |
+|---|---|
+| Next.js UI | Sign-in, import, document list, search, admin rebuild |
+| FastAPI | Authentication, ownership checks, ingestion, search, metrics |
+| PostgreSQL 16 + pgvector 0.8 | Source of truth for users, documents and chunks; full-text and vector indexes |
+| Celery worker | Parsing, chunking, embedding, chunk replacement |
+| Redis 7 | Celery broker and a 60-second search-result cache |
+| Blob volume | Original uploaded bytes |
 
-The browser calls FastAPI with a short-lived bearer JWT. FastAPI is the sole authorization boundary
-and applies `owner_id` to every user query. PostgreSQL is authoritative for users, documents,
-versions, saved searches, alerts, chunks, and vectors. Blob bytes remain on a mounted local volume.
-Redis is both Celery transport/result storage and short-lived query cache. Meilisearch is a
-rebuildable lexical projection. Celery workers own CPU-heavy parsing and embedding; Beat schedules
-alert evaluation.
+The API is the only authorisation boundary. Every query takes the owner id from the verified JWT,
+never from request parameters.
 
-Data flow:
+## Data flow
 
-1. API validates size and identity, computes exact SHA-256 and 64-bit token SimHash, and records near
-   matches at Hamming distance at most three.
-2. It stores the original bytes under an owner-scoped path and commits a queued document before
-   publishing its id. Celery retries transient failures with exponential backoff.
-3. The parser selects PDF extraction, HTML/bookmark extraction, or UTF-8 text. Chunking respects
-   Markdown headings and uses 220 words with 35-word overlap.
-4. FastEmbed runs `BAAI/bge-small-en-v1.5` on CPU to produce 384-dimensional normalized vectors.
-   Existing chunks are replaced for the current version and lexical records are upserted.
-5. Keyword retrieval uses Meilisearch. Semantic retrieval uses pgvector cosine distance. Hybrid
-   retrieval combines ordered result ids with reciprocal-rank fusion (`k=60`). Results are bounded,
-   highlighted, and cached under an owner/query/mode/filter digest.
+1. **Ingest.** The API checks size and identity, computes SHA-256 (exact duplicate check per owner)
+   and a 64-bit SimHash (near-duplicate report, Hamming distance at most 3), writes the bytes to the
+   blob volume and commits a `queued` document row. Only then does it publish
+   `index_document(id, version)`.
+2. **Index.** The worker locks the document row, skips the job if the version moved on, parses the
+   blob, splits it into heading-aware chunks (220 words, 35 overlap) and embeds each chunk with
+   `bge-small-en-v1.5` (384 dimensions, CPU). In one transaction it deletes the old chunks, inserts
+   the new ones with their vectors, fills each chunk's weighted `tsvector` (title A, heading B,
+   body C), and marks the document `ready`. It then clears the owner's cached searches.
+3. **Search.** Keyword mode runs `websearch_to_tsquery` against the GIN index, ranked by
+   `ts_rank_cd`. Semantic mode orders by cosine distance using the HNSW index. Hybrid mode takes
+   3 x limit candidates from each and merges them with Reciprocal Rank Fusion (k = 60). Results
+   are cached per owner, query, mode, filters and limit for 60 seconds.
 
-## Data model and consistency
+## Data model
 
-`documents` owns lifecycle (`queued`, `ready`, `failed`) and monotonic `version`. `(owner_id,
-sha256)` enforces exact dedup. `chunks` cascade from documents, carry owner id for defense in depth,
-and have an HNSW cosine index. Saved searches own periodic-alert configuration; alerts reference
-both the search and matched document.
+- `users`: email (unique), bcrypt hash, role.
+- `documents`: owner, title, source type, blob path, SHA-256 (unique per owner), SimHash, status
+  (`queued`, `ready`, `failed`), version, metadata (parser output, near-duplicates), error.
+- `chunks`: document, owner (kept on the chunk so search can filter without a join first),
+  version, position, heading, content, `vector(384)` with an HNSW cosine index, `tsvector` with a
+  GIN index. Chunks cascade on document delete.
 
-Postgres commits before jobs are published, so workers never observe an uncommitted document.
-Postgres and Meilisearch cannot share a transaction; the latter is explicitly a projection.
-Idempotent chunk replacement and Meilisearch upsert make retries safe. Rebuild restores projection
-consistency. Production should add an outbox table if strict guaranteed task publication is needed.
+## Consistency
 
-## API contracts
+Keyword and vector data share a row and a transaction, so they cannot disagree. The remaining
+gap is between the database commit and the broker publish: if the API dies after committing and
+before publishing, the document stays `queued` until a manual reindex or admin rebuild. A
+transactional outbox (an `index_jobs` table written in the same transaction and relayed to the
+broker) would remove that gap; it is not implemented.
 
-`/auth/register` and `/auth/token` issue 12-hour HS256 tokens. `/documents/upload` accepts multipart
-files up to 50 MiB; `/documents/note` accepts JSON; list/update/delete are owner-scoped. `/search`
-accepts query, mode, repeated source filters, and bounded limit. `/saved-searches` and `/alerts`
-support the discovery loop. `/admin/rebuild` requires the admin role. `/health` and `/metrics` are
-operational endpoints.
+## Scaling
 
-## Scale and evolution
-
-API and workers are stateless except local blob storage. For multiple hosts, replace the blob
-adapter with GCS/S3 and publish after an outbox commit. Partition chunks by owner or time when table
-size requires it. Increase workers based on queue latency; FastEmbed model memory determines safe
-concurrency. Meilisearch should be self-managed on durable compute because Cloud Run filesystems are
-ephemeral. An embedding-model migration requires a versioned vector column/index and controlled
-rebuild; never mix dimensions or model score distributions.
+- API and workers are stateless apart from the blob volume. Multiple hosts need object storage.
+- Worker concurrency is bounded by memory, because each process loads the embedding model.
+- One Postgres instance holds everything. At larger scale, partition `chunks` by owner, add read
+  replicas for search, and tune HNSW `ef_search` against measured recall.
+- Changing the embedding model needs a new vector column and a full rebuild; vectors from
+  different models must not be compared.
