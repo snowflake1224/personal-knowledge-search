@@ -48,7 +48,9 @@ tuned per query type. RRF uses only positions:
 $$\text{RRF}(d) = \sum_{L \in \{\text{keyword},\ \text{semantic}\}} \frac{1}{60 + \text{rank}_L(d)}$$
 
 A chunk near the top of both lists beats one that is first in only one. Ties are broken by chunk id
-so the order is deterministic. Each list contributes 3 x limit candidates.
+so the order is deterministic. Each list contributes a fixed 100 candidates (the API's maximum
+limit). An earlier version fetched 3 x limit, which made the fused order depend on the requested
+limit: a chunk ranked 10th by keywords counted for `limit=10` but not for `limit=3`.
 
 ## What the evaluation showed
 
@@ -65,4 +67,5 @@ From [eval/results.md](../eval/results.md) (30 documents, 40 queries, real model
 ## Snippets
 
 `highlight()` cuts a bounded window around the first matching term, HTML-escapes it, and only then
-inserts `<mark>` tags, so imported content cannot inject markup into the UI.
+inserts `<mark>` tags, so imported content cannot inject markup into the UI. Words on Postgres's
+english stop list ("the", "how", "and") are not marked, because full-text search ignores them.

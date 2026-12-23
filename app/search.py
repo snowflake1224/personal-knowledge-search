@@ -18,6 +18,9 @@ from .services import reciprocal_rank_fusion
 Mode = Literal["keyword", "semantic", "hybrid"]
 Match = Literal["all", "any"]
 MAX_TERMS = 32
+# Per-leg candidate pool for hybrid. It matches the API's maximum limit, so the fused order does not
+# depend on the requested limit: the top 5 are the first 5 of the top 20.
+HYBRID_CANDIDATES = 100
 
 
 @dataclass
@@ -103,10 +106,11 @@ async def search(
     hybrid_match: Match = "all",
 ) -> list[Hit]:
     """
-    Each path fetches 3x the limit so fusion has enough candidates from both lists. The hybrid
-    keyword leg matches all terms by default; scripts/evaluate.py compares it with "any".
+    In hybrid mode each path fetches the same fixed pool (HYBRID_CANDIDATES), then RRF fuses the
+    two lists. The hybrid keyword leg matches all terms by default; scripts/evaluate.py compares it
+    with "any".
     """
-    candidates = limit * 3 if mode == "hybrid" else limit
+    candidates = max(HYBRID_CANDIDATES, limit) if mode == "hybrid" else limit
     match = hybrid_match if mode == "hybrid" else "all"
     keyword = (await keyword_search(db, owner_id, query, filters, candidates, match)
                if mode != "semantic" else [])

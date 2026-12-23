@@ -39,10 +39,13 @@ More detail: [architecture](docs/architecture.md), [low-level design](docs/low-l
   from both in the same commit. Earlier versions kept a separate Meilisearch index; v2 moved keyword
   search into Postgres to remove that consistency gap.
 - **Commit, then publish.** The API commits the `queued` row before publishing the document id, so a
-  worker never receives an id that does not exist yet.
+  worker never receives an id that does not exist yet. If the publish is lost, a sweep in the
+  worker (Celery beat, every minute) republishes documents still `queued` after 5 minutes, at most
+  once per 5 minutes each.
 - **Versioned, idempotent indexing.** Each job carries the version it was queued for. The worker
   locks the row (`SELECT ... FOR UPDATE`) and skips the job if a newer version exists, so an old job
-  that runs late cannot overwrite newer content. Retries rebuild the same rows.
+  that runs late cannot overwrite newer content. A duplicate job for a version that is already
+  `ready` is skipped. Retries rebuild the same rows.
 - **Owner-filtered vector search.** HNSW returns its nearest candidates before the `owner_id`
   filter runs, so on a large shared table a user could get no results. The query enables pgvector's
   iterative scan (`hnsw.iterative_scan = strict_order`); a test forces the HNSW plan and fails

@@ -60,6 +60,13 @@ def test_highlights_safely_bounded_snippet():
     assert "&lt;script&gt;" in hostile
 
 
+def test_highlight_skips_stop_words():
+    result = highlight("How the cache and the queue share a lease", "how does the cache work")
+    assert "<mark>cache</mark>" in result
+    assert "<mark>" not in result.replace("<mark>cache</mark>", "")
+    assert "<mark>" not in highlight("the and of", "the and")
+
+
 def test_deterministic_embedding(monkeypatch):
     monkeypatch.setattr("app.core.embedder", lambda: None)
     assert embeddings(["search quality"])[0] == embeddings(["search quality"])[0]

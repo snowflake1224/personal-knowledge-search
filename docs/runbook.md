@@ -20,7 +20,8 @@
 ## Incidents
 
 **Import stuck in `queued`.** The job was lost between commit and publish, or the worker is down.
-Check `docker compose ps worker` and the logs, then `POST /documents/{id}/reindex`.
+The worker's sweep republishes it after 5 minutes (log line `requeue_stuck_documents`). If it is
+still `queued`, check `docker compose ps worker` and the logs, then `POST /documents/{id}/reindex`.
 
 **Import `failed`.** Read `documents.error` and the worker log. Fix the file or the parser limit,
 then reindex. Celery already retried the task up to 4 times.
@@ -30,7 +31,8 @@ then reindex. Celery already retried the task up to 4 times.
 term in one chunk, semantic needs related meaning. Check the source-type and date filters.
 
 **Redis down.** Search keeps working with no cache (0.5-second timeout per call), and new imports
-cannot be queued until Redis is back. Afterwards, reindex documents left in `queued`.
+cannot be queued until Redis is back. Documents left in `queued` are republished by the sweep
+once Redis and the worker are back.
 
 **Postgres slow.** Look for long queries and pool exhaustion. Confirm the plan for semantic queries
 still uses `ix_chunks_embedding` (`EXPLAIN`). Pause admin rebuilds.

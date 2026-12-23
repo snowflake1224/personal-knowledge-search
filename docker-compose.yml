@@ -41,7 +41,8 @@ services:
       redis: {condition: service_healthy}
   worker:
     build: .
-    command: celery -A app.tasks.celery worker --loglevel=INFO --concurrency=2
+    # -B runs the requeue sweep in this worker. With several worker replicas, keep -B on one.
+    command: celery -A app.tasks.celery worker -B -s /tmp/celerybeat-schedule --loglevel=INFO --concurrency=2
     environment: *app-env
     volumes: [blobs:/app/data/blobs, modelcache:/app/data/models]
     depends_on:

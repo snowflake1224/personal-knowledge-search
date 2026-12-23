@@ -5,9 +5,9 @@
 | Module | Contents |
 |---|---|
 | `app/main.py` | HTTP routes, JWT identity, ownership checks, ingestion, version replacement, search endpoint, metrics middleware |
-| `app/indexing.py` | `index_document(db, id, expected_version)`: lock, parse, chunk, embed, replace chunks, fill `tsvector`, mark ready or failed |
+| `app/indexing.py` | `index_document(db, id, expected_version)`: lock, parse, chunk, embed, replace chunks, fill `tsvector`, mark ready or failed; `requeue_stuck`: find documents stuck in `queued` |
 | `app/search.py` | `keyword_search`, `semantic_search`, `search` (hybrid fusion), shared owner and filter scoping |
-| `app/tasks.py` | Celery app and the `index_document` task wrapper |
+| `app/tasks.py` | Celery app, the `index_document` task wrapper and the beat-scheduled `requeue_stuck_documents` sweep |
 | `app/cache.py` | Redis search cache; every error is treated as a miss |
 | `app/services.py` | Parsing, chunking, RRF, snippet highlighting, cache keys (pure functions) |
 | `app/core.py` | Settings, embedding adapter, SHA-256, SimHash, Hamming distance |
@@ -26,6 +26,7 @@ cached searches.
 ```text
 SELECT ... FROM documents WHERE id = :id FOR UPDATE
 if version != expected_version: rollback, return "stale"
+if status == 'ready': rollback, return "current"   -- duplicate of a finished job
 parse blob -> chunks -> embeddings
 DELETE FROM chunks WHERE document_id = :id
 INSERT chunks (content, heading, embedding, ...)
@@ -58,7 +59,8 @@ Both paths share one scoping function: `chunks.owner_id = :owner`, `documents.ow
   The ORDER BY has no tiebreaker column, because any extra sort key stops Postgres from using the
   HNSW index. A query with no word characters has a zero vector; it returns no semantic hits
   instead of NaN distances.
-- **Hybrid:** each path returns 3 x limit chunks; RRF merges them by rank.
+- **Hybrid:** each path returns a fixed 100 chunks (`HYBRID_CANDIDATES`, the maximum limit); RRF
+  merges them by rank, so a shorter result list is always a prefix of a longer one.
 
 ## Cache
 

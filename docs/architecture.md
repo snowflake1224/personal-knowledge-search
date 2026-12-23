@@ -29,8 +29,8 @@ never from request parameters.
    the new ones with their vectors, fills each chunk's weighted `tsvector` (title A, heading B,
    body C), and marks the document `ready`. It then clears the owner's cached searches.
 3. **Search.** Keyword mode runs `websearch_to_tsquery` against the GIN index, ranked by
-   `ts_rank_cd`. Semantic mode orders by cosine distance using the HNSW index. Hybrid mode takes
-   3 x limit candidates from each and merges them with Reciprocal Rank Fusion (k = 60). Results
+   `ts_rank_cd`. Semantic mode orders by cosine distance using the HNSW index. Hybrid mode takes a
+   fixed 100 candidates from each and merges them with Reciprocal Rank Fusion (k = 60). Results
    are cached per owner, query, mode, filters and limit for 60 seconds.
 
 ## Data model
@@ -46,9 +46,12 @@ never from request parameters.
 
 Keyword and vector data share a row and a transaction, so they cannot disagree. The remaining
 gap is between the database commit and the broker publish: if the API dies after committing and
-before publishing, the document stays `queued` until a manual reindex or admin rebuild. A
-transactional outbox (an `index_jobs` table written in the same transaction and relayed to the
-broker) would remove that gap; it is not implemented.
+before publishing, the document stays `queued`. A sweep in the worker (Celery beat, every minute)
+republishes documents still `queued` 5 minutes after their last change, and records `requeued_at`
+in the document's metadata so each one is republished at most once per 5 minutes. A duplicate job
+for a version that is already `ready` is skipped. A transactional outbox (an `index_jobs` table
+written in the same transaction and relayed to the broker) would close the gap without the delay;
+it is not implemented.
 
 ## Scaling
 

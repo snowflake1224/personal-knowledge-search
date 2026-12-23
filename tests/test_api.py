@@ -7,7 +7,7 @@ import redis.asyncio as aioredis
 from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects import postgresql
 
-from app import cache, indexing, search
+from app import cache, indexing, search, tasks
 from app.core import embeddings
 from app.db import Chunk, Document, Session, User
 
@@ -228,6 +228,37 @@ async def test_results_are_cached_and_invalidated_by_indexing(client, queue, reg
     await queue.drain()
     fresh = await find(client, headers, "heron")
     assert fresh["cached"] is False and len(fresh["hits"]) == 2
+
+
+async def test_hybrid_top_results_do_not_depend_on_limit(client, queue, register):
+    headers = await register()
+    for i in range(40):
+        await add_note(client, headers, f"Queue note {i}",
+                       f"worker retry queue backoff {'lease ' * (i % 5)}topic {i} detail {i * 13}")
+    await queue.drain()
+    for q in ("worker retry", "lease backoff queue", "topic detail"):
+        longest = [h["chunk_id"] for h in (await find(client, headers, q, limit=25))["hits"]]
+        for limit in (1, 3, 5, 10):
+            top = [h["chunk_id"] for h in (await find(client, headers, q, limit=limit))["hits"]]
+            assert top == longest[:limit], (q, limit)
+
+
+async def test_documents_stuck_in_queued_are_requeued_once(client, queue, register):
+    headers = await register()
+    lost = await add_note(client, headers, "Lost job", "published never, committed fine")
+    fresh = await add_note(client, headers, "Fresh job", "still within the grace period")
+    queue.jobs.clear()  # as if both publishes were lost
+    async with Session() as db:
+        await db.execute(update(Document).where(Document.id == uuid.UUID(lost["id"]))
+                         .values(updated_at=datetime.now(UTC) - timedelta(minutes=10)))
+        await db.commit()
+    assert await tasks._requeue() >= 1
+    assert (lost["id"], 1) in queue.jobs and (fresh["id"], 1) not in queue.jobs
+    jobs = list(queue.jobs)
+    assert await tasks._requeue() == 0, "a document is requeued at most once per interval"
+    queue.jobs = [job for job in jobs if job[0] == lost["id"]] * 2  # the sweep raced the original job
+    assert await queue.drain() == ["indexed", "current"]
+    assert (await find(client, headers, "committed", "keyword"))["hits"]
 
 
 async def test_redis_outage_degrades_to_uncached_search(client, queue, register, monkeypatch):

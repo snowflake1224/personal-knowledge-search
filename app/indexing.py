@@ -12,7 +12,21 @@ from .core import embeddings, hamming, simhash
 from .db import Chunk, Document
 from .services import chunk_text, parse_content
 
-Outcome = Literal["indexed", "missing", "stale"]
+Outcome = Literal["indexed", "missing", "stale", "current"]
+
+# A document still `queued` this long after its last change (or its last requeue) is assumed lost
+# between the API's commit and its broker publish, and is published again.
+REQUEUE_AFTER_SECONDS = 300
+REQUEUE_STUCK = text(
+    """
+    UPDATE documents
+    SET metadata = metadata || jsonb_build_object('requeued_at', now())
+    WHERE status = 'queued'
+      AND greatest(updated_at, coalesce((metadata->>'requeued_at')::timestamptz, updated_at))
+          < now() - make_interval(secs => :seconds)
+    RETURNING id, version
+    """
+)
 
 # Title outranks the section heading, which outranks the body text.
 FILL_SEARCH_VECTORS = text(
@@ -42,6 +56,10 @@ async def index_document(
     if expected_version is not None and doc.version != expected_version:
         await db.rollback()
         return "stale"
+    if expected_version is not None and doc.status == "ready":
+        # A requeued duplicate of a job that already finished.
+        await db.rollback()
+        return "current"
     version = doc.version
     try:
         data = Path(doc.blob_path).read_bytes()
@@ -81,3 +99,10 @@ async def index_document(
         )
         await db.commit()
         raise
+
+
+async def requeue_stuck(db: AsyncSession, seconds: int = REQUEUE_AFTER_SECONDS) -> list[tuple[uuid.UUID, int]]:
+    """Marks documents stuck in `queued` as requeued and returns their (id, version) to publish."""
+    rows = (await db.execute(REQUEUE_STUCK, {"seconds": seconds})).all()
+    await db.commit()
+    return [(row.id, row.version) for row in rows]

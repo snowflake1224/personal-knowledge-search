@@ -109,8 +109,25 @@ def reciprocal_rank_fusion(rankings: list[list[str]], k: int = 60) -> list[tuple
     return sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
+# Postgres's built-in english stop list. Full-text search ignores these words, so marking them in a
+# snippet would highlight words that played no part in the match.
+STOP_WORDS = frozenset((
+    "i", "me", "my", "myself", "we", "our", "ours", "ourselves", "you", "your", "yours", "yourself",
+    "yourselves", "he", "him", "his", "himself", "she", "her", "hers", "herself", "it", "its",
+    "itself", "they", "them", "their", "theirs", "themselves", "what", "which", "who", "whom",
+    "this", "that", "these", "those", "am", "is", "are", "was", "were", "be", "been", "being",
+    "have", "has", "had", "having", "do", "does", "did", "doing", "a", "an", "the", "and", "but",
+    "if", "or", "because", "as", "until", "while", "of", "at", "by", "for", "with", "about",
+    "against", "between", "into", "through", "during", "before", "after", "above", "below", "to",
+    "from", "up", "down", "in", "out", "on", "off", "over", "under", "again", "further", "then",
+    "once", "here", "there", "when", "where", "why", "how", "all", "any", "both", "each", "few",
+    "more", "most", "other", "some", "such", "no", "nor", "not", "only", "own", "same", "so",
+    "than", "too", "very", "s", "t", "can", "will", "just", "don", "should", "now",
+))
+
+
 def highlight(text: str, query: str, radius: int = 180) -> str:
-    terms = [x for x in re.findall(r"\w+", query) if len(x) > 1]
+    terms = [x for x in re.findall(r"\w+", query) if len(x) > 1 and x.lower() not in STOP_WORDS]
     if not terms:
         return escape(text[: radius * 2])
     match = re.search("|".join(map(re.escape, terms)), text, re.IGNORECASE)
