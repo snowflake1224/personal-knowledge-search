@@ -101,7 +101,7 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python scripts/evaluate.py        # retrieval evaluation, writes eval/results.md
 ```
 
-The 33 tests run against real Postgres with pgvector. They create a throwaway `sd4_test` database and
+The 36 tests run against real Postgres with pgvector. They create a throwaway `sd4_test` database and
 use a deterministic hashing embedding so they need no model download. They cover:
 
 - authentication
