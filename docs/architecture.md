@@ -7,11 +7,11 @@ See also: [low-level design](low-level-design.md), [retrieval algorithms](algori
 
 | Component | Responsibility |
 |---|---|
-| Next.js UI | Sign-in, import, document list, search, admin rebuild |
-| FastAPI | Authentication, ownership checks, ingestion, search, metrics |
+| Next.js UI | Sign-in, import with upload progress, paginated document list, search, document details, live indexing status, admin rebuild |
+| FastAPI | Authentication and sessions, rate limits, ownership checks, ingestion, search, live-progress stream, metrics |
 | PostgreSQL 16 + pgvector 0.8 | Source of truth for users, documents and chunks; full-text and vector indexes |
 | Celery worker | Parsing, chunking, embedding, chunk replacement |
-| Redis 7 | Celery broker and a 60-second search-result cache |
+| Redis 7 | Celery broker, a 60-second search-result cache, rate-limit counters, and pub/sub for live indexing progress |
 | Blob volume | Original uploaded bytes |
 
 The API is the only authorisation boundary. Every query takes the owner id from the verified JWT,

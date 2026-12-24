@@ -36,9 +36,30 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class RefreshToken(Base):
+    """
+    An opaque refresh token, stored only as its SHA-256. Each use revokes the token and issues a new
+    one in the same family; presenting a revoked token again means it was copied, so the whole
+    family is revoked.
+    """
+
+    __tablename__ = "refresh_tokens"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    family_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Document(Base):
     __tablename__ = "documents"
-    __table_args__ = (UniqueConstraint("owner_id", "sha256", name="uq_document_owner_sha"),)
+    __table_args__ = (
+        UniqueConstraint("owner_id", "sha256", name="uq_document_owner_sha"),
+        # Keyset pagination of a user's library, newest first (read as a backward index scan).
+        Index("ix_documents_owner_created", "owner_id", "created_at", "id"),
+    )
     # Fetch server-generated timestamps with RETURNING; an expired attribute would otherwise trigger
     # lazy IO when the response is serialised, which async sessions cannot do.
     __mapper_args__ = {"eager_defaults": True}  # noqa: RUF012

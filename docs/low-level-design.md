@@ -4,8 +4,10 @@
 
 | Module | Contents |
 |---|---|
-| `app/main.py` | HTTP routes, JWT identity, ownership checks, ingestion, version replacement, search endpoint, metrics middleware |
-| `app/indexing.py` | `index_document(db, id, expected_version)`: lock, parse, chunk, embed, replace chunks, fill `tsvector`, mark ready or failed; `requeue_stuck`: find documents stuck in `queued` |
+| `app/main.py` | HTTP routes, access and refresh tokens, ownership checks, ingestion, version replacement, keyset-paginated library, search endpoint, `/events` stream, request-id, metrics and logging middleware |
+| `app/events.py` | Redis pub/sub for indexing progress: `Publisher` (worker side), `subscribe` and `Subscription.frames` (the SSE body) |
+| `app/ratelimit.py` | Fixed-window per-user and per-address limits in Redis |
+| `app/indexing.py` | `index_document(db, id, expected_version, progress)`: lock, parse, chunk, embed, replace chunks, fill `tsvector`, mark ready or failed, report stages; `requeue_stuck`: find documents stuck in `queued` |
 | `app/search.py` | `keyword_search`, `semantic_search`, `search` (hybrid fusion), shared owner and filter scoping |
 | `app/tasks.py` | Celery app, the `index_document` task wrapper and the beat-scheduled `requeue_stuck_documents` sweep |
 | `app/cache.py` | Redis search cache; every error is treated as a miss |
@@ -20,6 +22,25 @@
 renames it into place, commits, deletes the old blob and queues indexing for the new version.
 Reindex keeps the version. Delete removes the row (chunks cascade), then the blob, then the owner's
 cached searches.
+
+## Live progress
+
+The worker reports `parsing`, `embedding` (with the chunk count), `ready` or `failed`; the API
+reports `queued` and `deleted`. Each event is published on the owner's Redis channel
+(`events:{owner_id}`) and `/events` relays it as Server-Sent Events, with a keepalive comment every
+15 seconds. The stream starts with a `ready` frame; the UI refetches anything still `queued` at
+that point, because events published before the subscription were missed. Events are best-effort
+hints: the `documents` row stays the source of truth, `ready` is published only after the commit,
+and the worker clears the owner's search cache just before announcing it so the search a client
+runs next sees the new chunks. If the stream is unavailable the UI polls every 5 seconds while
+documents are `queued`.
+
+## Pagination
+
+`GET /documents` pages on `(created_at, id)` descending with a keyset cursor, served by the
+`ix_documents_owner_created` index. `updated_at` is not used because it changes while a document is
+indexed, which would move rows between pages. A document created after the first page was read
+appears at the top on a refresh and never repeats or hides older rows.
 
 ## Indexing transaction
 

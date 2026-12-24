@@ -4,6 +4,9 @@
 
 - `/metrics` exposes `sd4_http_requests_total` (by method, route, status) and
   `sd4_http_request_duration_seconds`.
+- Each request logs one JSON line (`request_id`, route, status, `duration_ms`). A user can quote the
+  `X-Request-ID` of a failed response and `docker compose logs api | grep <id>` finds it. Rate-limited
+  requests show as status 429.
 - Watch API 5xx rate and search latency, documents stuck in `queued`, the count of `failed`
   documents, Celery queue length in Redis, Postgres connections and disk, and worker restarts.
 

@@ -10,7 +10,8 @@ keyword, semantic or hybrid retrieval.
 - **Search:** everything lives in PostgreSQL. Keyword search uses Postgres full-text search
   (weighted `tsvector`, GIN index). Semantic search uses pgvector (HNSW, cosine). Hybrid mode merges
   the two rankings with Reciprocal Rank Fusion.
-- **UI:** Next.js.
+- **UI:** Next.js and React. Live indexing status, upload progress, a paginated library, and a
+  document detail panel with version upload, reindex and delete.
 
 ## Architecture
 
@@ -53,6 +54,21 @@ More detail: [architecture](docs/architecture.md), [low-level design](docs/low-l
 - **Async database access inside Celery.** Each task runs `asyncio.run()`, which creates a new event
   loop. asyncpg connections belong to the loop that opened them, so each task uses its own unpooled
   engine instead of a shared pool.
+- **Live indexing status.** The worker publishes `parsing`, `embedding`, `ready` and `failed` to the
+  owner's Redis channel, and `GET /events` relays them as Server-Sent Events. The browser reads the
+  stream with `fetch` so the token stays in a header. Events are hints, not state: Postgres is the
+  record, `ready` is sent only after the commit, a reconnect refetches whatever may have changed, and
+  the UI polls when the stream is down.
+- **Short-lived sessions.** A 15-minute access token lives in browser memory; a rotating refresh token
+  is stored hashed and sent as an `httpOnly`, `SameSite=Strict` cookie. Using a rotated token again
+  revokes its whole family. Reloading the page restores the session without a stored token.
+- **Keyset pagination.** `GET /documents` pages on `(created_at, id)` through a composite index. Paging
+  on `updated_at` would shuffle rows while documents are being indexed.
+- **Rate limits.** Fixed-window counters in Redis: 120 searches and 120 writes per user per minute,
+  10 login attempts per minute per address and account. Over the limit the API answers `429` with
+  `Retry-After`; if Redis is down, requests pass.
+- **Traceable requests.** Every response has an `X-Request-ID`, and each request writes one JSON log
+  line with the id, route, status and duration.
 - **The cache is optional.** Redis errors are treated as cache misses with a 0.5 s timeout, so search
   keeps working without Redis.
 
@@ -101,10 +117,14 @@ python -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python scripts/evaluate.py        # retrieval evaluation, writes eval/results.md
 ```
 
-The 36 tests run against real Postgres with pgvector. They create a throwaway `sd4_test` database and
-use a deterministic hashing embedding so they need no model download. They cover:
+The 45 tests run against real Postgres with pgvector and Redis. They create a throwaway `sd4_test`
+database and use a deterministic hashing embedding so they need no model download. They cover:
 
-- authentication
+- authentication, refresh-token rotation and replay revocation, token expiry and type
+- keyset pagination, library filters and stats
+- rate limits (with a pinned clock) and their behaviour without Redis
+- request ids
+- live indexing events (owner-only delivery, stage order, failure and delete events)
 - every search mode
 - stemming and title weighting
 - owner isolation, including the HNSW case above
@@ -120,6 +140,9 @@ use a deterministic hashing embedding so they need no model download. They cover
 ## Features
 
 - Import PDF, Markdown, text, code, and HTML or JSON bookmark exports (50 MiB limit), or write notes.
+  The UI accepts several files at once by drag and drop, with a progress bar per upload.
+- The library is paginated (`limit`, `cursor`), filterable by status and title, and summarised by
+  `GET /documents/stats`.
 - Exact duplicates (same bytes, same owner) are rejected with `409`. Near-duplicates (SimHash within
   3 bits) are reported, not blocked.
 - Heading-aware chunks of 220 words with 35 words of overlap.
@@ -136,3 +159,6 @@ use a deterministic hashing embedding so they need no model download. They cover
   stays `queued`, and reindex or rebuild recovers it. A transactional outbox would close the gap.
 - Keyword search matches within a chunk, not across a whole document.
 - Self-registration and symmetric JWT signing are for local use; see [security](docs/security.md).
+- The refresh cookie is `SameSite=Strict`, which assumes the UI and API share a site.
+- The frontend has no automated tests; CI builds and type-checks it. The backend tests exercise
+  every endpoint the UI calls.

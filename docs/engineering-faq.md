@@ -60,6 +60,7 @@ pages and 20 MB of extracted text.
 - Object storage for blobs.
 - A transactional outbox for job publishing.
 - An external identity provider instead of local registration with symmetric JWT signing.
-- Rate limiting on login.
+- A sliding-window or token-bucket rate limiter instead of fixed windows, which allow a burst of up
+  to twice the limit across a window boundary.
 - Sandboxed parsing with CPU and memory limits.
 - Recall monitoring for HNSW (`ef_search` tuning) as the table grows.

@@ -11,6 +11,9 @@ TEST_DATABASE_URL = os.environ.get(
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("REDIS_URL", "redis://localhost:46379/15")
 os.environ["DETERMINISTIC_EMBEDDINGS"] = "true"
+# Fixtures bulk-insert documents; the rate-limit tests set their own low limits.
+os.environ["RATE_LIMIT_SEARCH_PER_MINUTE"] = "100000"
+os.environ["RATE_LIMIT_WRITES_PER_MINUTE"] = "100000"
 os.environ["BLOB_DIR"] = tempfile.mkdtemp(prefix="sd4-blobs-")
 
 import asyncpg

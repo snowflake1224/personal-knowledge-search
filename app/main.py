@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import logging
 import os
+import re
+import secrets
 import time
 import uuid
 from dataclasses import asdict
@@ -9,28 +14,41 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+import redis
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from prometheus_client import Counter, Histogram, make_asgi_app
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import cache
+from . import cache, events, ratelimit
 from .core import hamming, settings, sha256, simhash
-from .db import Chunk, Document, User, session
+from .db import Chunk, Document, RefreshToken, User, session
 from .search import Filters
 from .search import search as run_search
 from .services import cache_key, highlight
 from .tasks import index_document
 
-app = FastAPI(title="Personal Knowledge Search", version="2.0.0")
+app = FastAPI(title="Personal Knowledge Search", version="2.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","),
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+                   expose_headers=["X-Request-ID", "Retry-After"])
 app.mount("/metrics", make_asgi_app())
 oauth = OAuth2PasswordBearer(tokenUrl="/auth/token")
 passwords = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -41,24 +59,42 @@ LATENCY = Histogram(
     "sd4_http_request_duration_seconds", "HTTP request latency", ("method", "path")
 )
 SourceType = Literal["file", "markdown", "pdf", "bookmark", "text", "code", "note"]
+Status = Literal["queued", "ready", "failed"]
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 SEARCH_CACHE_SECONDS = 60
+REFRESH_COOKIE = "sd4_refresh"
+REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+log = logging.getLogger("sd4.api")
+if not log.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(message)s"))
+    log.addHandler(_handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 
 @app.middleware("http")
-async def observe_requests(request, call_next):
+async def observe_requests(request: Request, call_next):
+    """Request id, Prometheus metrics and one JSON log line per request."""
+    request_id = request.headers.get("x-request-id", "")
+    if not REQUEST_ID.fullmatch(request_id):
+        request_id = uuid.uuid4().hex
+    request.state.request_id = request_id
     started = time.perf_counter()
+    status = 500
     try:
         response = await call_next(request)
-    except Exception:
+        status = response.status_code
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
         path = getattr(request.scope.get("route"), "path", "unmatched")
-        REQUESTS.labels(request.method, path, 500).inc()
-        LATENCY.labels(request.method, path).observe(time.perf_counter() - started)
-        raise
-    path = getattr(request.scope.get("route"), "path", "unmatched")
-    REQUESTS.labels(request.method, path, response.status_code).inc()
-    LATENCY.labels(request.method, path).observe(time.perf_counter() - started)
-    return response
+        elapsed = time.perf_counter() - started
+        REQUESTS.labels(request.method, path, status).inc()
+        LATENCY.labels(request.method, path).observe(elapsed)
+        log.info(json.dumps({"event": "request", "request_id": request_id, "method": request.method,
+                             "path": path, "status": status, "duration_ms": round(elapsed * 1000, 1)}))
 
 
 class Register(BaseModel):
@@ -72,20 +108,64 @@ class Note(BaseModel):
     source_type: Literal["note", "text", "markdown", "code"] = "note"
 
 
-def token_for(user: User) -> str:
-    payload = {"sub": str(user.id), "role": user.role, "exp": datetime.now(UTC) + timedelta(hours=12)}
+def access_token_for(user: User) -> str:
+    expires = datetime.now(UTC) + timedelta(minutes=settings.access_token_minutes)
+    payload = {"sub": str(user.id), "role": user.role, "type": "access", "exp": expires}
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+
+
+async def start_session(user: User, db: AsyncSession, response: Response,
+                        family_id: uuid.UUID | None = None) -> dict:
+    """Short-lived access token in the body; rotating refresh token in an httpOnly cookie."""
+    raw = secrets.token_urlsafe(32)
+    db.add(RefreshToken(
+        user_id=user.id, family_id=family_id or uuid.uuid4(), token_hash=sha256(raw.encode()),
+        expires_at=datetime.now(UTC) + timedelta(days=settings.refresh_token_days),
+    ))
+    await db.commit()
+    response.set_cookie(
+        REFRESH_COOKIE, raw, max_age=settings.refresh_token_days * 86400, path="/auth",
+        httponly=True, secure=settings.refresh_cookie_secure, samesite=settings.refresh_cookie_samesite,
+    )
+    return {"access_token": access_token_for(user), "token_type": "bearer",
+            "expires_in": settings.access_token_minutes * 60}
+
+
+def session_ended(detail: str) -> JSONResponse:
+    response = JSONResponse({"detail": detail}, status_code=401)
+    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    return response
 
 
 async def current_user(token: Annotated[str, Depends(oauth)], db: AsyncSession = Depends(session)) -> User:
     try:
-        user_id = uuid.UUID(jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])["sub"])
+        claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+        if claims.get("type") != "access":
+            raise ValueError("not an access token")
+        user_id = uuid.UUID(claims["sub"])
     except (JWTError, KeyError, ValueError):
         raise HTTPException(401, "Invalid or expired token")
     user = await db.get(User, user_id)
     if not user:
         raise HTTPException(401, "User not found")
     return user
+
+
+def rate_limited(scope: Literal["search", "writes"]):
+    """Per-user limit; the limit is read per request so it can be changed without a restart."""
+    async def dependency(user: Annotated[User, Depends(current_user)]) -> User:
+        await ratelimit.hit(scope, str(user.id), getattr(settings, f"rate_limit_{scope}_per_minute"))
+        return user
+    return dependency
+
+
+CurrentUser = Annotated[User, Depends(current_user)]
+SearchUser = Annotated[User, Depends(rate_limited("search"))]
+WriteUser = Annotated[User, Depends(rate_limited("writes"))]
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
 
 
 async def owned_document(db: AsyncSession, document_id: uuid.UUID, user: User) -> Document:
@@ -108,13 +188,19 @@ async def read_upload(file: UploadFile) -> bytes:
     return data
 
 
+async def announce_queued(doc: Document) -> None:
+    """Live clients (other tabs too) see the document go back to `queued` before the worker starts."""
+    await events.publish(cache._client, str(doc.owner_id),
+                         {"document_id": str(doc.id), "version": doc.version, "stage": "queued"})
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
 
 
 @app.post("/auth/register", status_code=201)
-async def register(body: Register, db: AsyncSession = Depends(session)):
+async def register(body: Register, response: Response, db: AsyncSession = Depends(session)):
     if len(body.password.encode("utf-8")) > 72:
         raise HTTPException(422, "Password must be at most 72 UTF-8 bytes")
     if await db.scalar(select(User).where(func.lower(User.email) == body.email.lower())):
@@ -126,11 +212,16 @@ async def register(body: Register, db: AsyncSession = Depends(session)):
     except IntegrityError:
         await db.rollback()
         raise HTTPException(409, "Email already registered")
-    return {"access_token": token_for(user), "token_type": "bearer"}
+    return await start_session(user, db, response)
 
 
 @app.post("/auth/token")
-async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: AsyncSession = Depends(session)):
+async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], request: Request,
+                response: Response, db: AsyncSession = Depends(session)):
+    # Keyed by address and account: slows password guessing without letting one client lock
+    # an account for everyone.
+    await ratelimit.hit("login", f"{client_ip(request)}:{form.username.lower()}",
+                        settings.rate_limit_login_per_minute)
     user = await db.scalar(select(User).where(func.lower(User.email) == form.username.lower()))
     if (
         len(form.password.encode("utf-8")) > 72
@@ -138,7 +229,52 @@ async def login(form: Annotated[OAuth2PasswordRequestForm, Depends()], db: Async
         or not passwords.verify(form.password, user.password_hash)
     ):
         raise HTTPException(401, "Invalid credentials")
-    return {"access_token": token_for(user), "token_type": "bearer"}
+    return await start_session(user, db, response)
+
+
+@app.post("/auth/refresh")
+async def refresh(request: Request, response: Response, db: AsyncSession = Depends(session)):
+    raw = request.cookies.get(REFRESH_COOKIE)
+    if not raw:
+        return session_ended("No session")
+    now = datetime.now(UTC)
+    # The row lock makes two concurrent refreshes with the same token take turns: the second one
+    # sees a revoked token.
+    token = await db.scalar(
+        select(RefreshToken).where(RefreshToken.token_hash == sha256(raw.encode())).with_for_update()
+    )
+    if not token or token.expires_at <= now:
+        return session_ended("Session expired")
+    if token.revoked_at is not None:
+        # A rotated token came back: someone kept a copy. End every session in the family.
+        await db.execute(update(RefreshToken)
+                         .where(RefreshToken.family_id == token.family_id,
+                                RefreshToken.revoked_at.is_(None))
+                         .values(revoked_at=now))
+        await db.commit()
+        return session_ended("Session revoked")
+    token.revoked_at = now
+    user = await db.get(User, token.user_id)
+    if not user:
+        await db.commit()
+        return session_ended("User not found")
+    return await start_session(user, db, response, family_id=token.family_id)
+
+
+@app.post("/auth/logout", status_code=204)
+async def logout(request: Request, db: AsyncSession = Depends(session)):
+    if raw := request.cookies.get(REFRESH_COOKIE):
+        family = await db.scalar(
+            select(RefreshToken.family_id).where(RefreshToken.token_hash == sha256(raw.encode()))
+        )
+        if family:
+            await db.execute(update(RefreshToken)
+                             .where(RefreshToken.family_id == family, RefreshToken.revoked_at.is_(None))
+                             .values(revoked_at=datetime.now(UTC)))
+            await db.commit()
+    response = Response(status_code=204)
+    response.delete_cookie(REFRESH_COOKIE, path="/auth")
+    return response
 
 
 async def ingest(data: bytes, title: str, source_type: str, source_uri: str | None,
@@ -166,6 +302,7 @@ async def ingest(data: bytes, title: str, source_type: str, source_uri: str | No
         await db.rollback()
         path.unlink(missing_ok=True)
         raise HTTPException(409, detail={"reason": "exact_duplicate"})
+    await announce_queued(doc)
     index_document.delay(str(doc.id), doc.version)
     return doc
 
@@ -195,12 +332,13 @@ async def replace_content(doc: Document, data: bytes, user: User, db: AsyncSessi
         blob_path.unlink(missing_ok=True)
         raise
     old_blob.unlink(missing_ok=True)
+    await announce_queued(doc)
     index_document.delay(str(doc.id), doc.version)
     return doc
 
 
 @app.post("/documents/upload", status_code=202)
-async def upload(user: Annotated[User, Depends(current_user)], file: UploadFile = File(...),
+async def upload(user: WriteUser, file: UploadFile = File(...),
                  source_type: SourceType = Form("file"),
                  source_uri: str | None = Form(None),
                  db: AsyncSession = Depends(session)):
@@ -210,8 +348,7 @@ async def upload(user: Annotated[User, Depends(current_user)], file: UploadFile 
 
 
 @app.post("/documents/note", status_code=202)
-async def create_note(body: Note, user: Annotated[User, Depends(current_user)],
-                      db: AsyncSession = Depends(session)):
+async def create_note(body: Note, user: WriteUser, db: AsyncSession = Depends(session)):
     doc = await ingest(body.content.encode(), body.title, body.source_type, None, user, db)
     return serialize_document(doc)
 
@@ -223,16 +360,65 @@ def serialize_document(doc: Document) -> dict:
             "updated_at": doc.updated_at}
 
 
+def encode_cursor(doc: Document) -> str:
+    raw = json.dumps({"created_at": doc.created_at.isoformat(), "id": str(doc.id)})
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    try:
+        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        return datetime.fromisoformat(raw["created_at"]), uuid.UUID(raw["id"])
+    except (binascii.Error, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        raise HTTPException(422, "Invalid cursor")
+
+
 @app.get("/documents")
-async def documents(user: Annotated[User, Depends(current_user)], db: AsyncSession = Depends(session)):
-    rows = (await db.scalars(select(Document).where(Document.owner_id == user.id)
-                             .order_by(Document.updated_at.desc()))).all()
-    return [serialize_document(x) for x in rows]
+async def documents(user: CurrentUser,
+                    limit: int = Query(50, ge=1, le=100),
+                    cursor: str | None = Query(None, max_length=512),
+                    status: Status | None = None,
+                    q: str | None = Query(None, max_length=200),
+                    db: AsyncSession = Depends(session)):
+    """
+    Newest first, keyset-paginated on (created_at, id). `updated_at` would be the wrong key: it
+    changes while the worker indexes, so rows would move between pages mid-scroll. The id breaks
+    ties between documents created in one transaction, which share `created_at`.
+    """
+    stmt = select(Document).where(Document.owner_id == user.id)
+    if status:
+        stmt = stmt.where(Document.status == status)
+    if q:
+        pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(Document.title.ilike(pattern, escape="\\"))
+    if cursor:
+        created_at, last_id = decode_cursor(cursor)
+        stmt = stmt.where(tuple_(Document.created_at, Document.id) < tuple_(created_at, last_id))
+    rows = (await db.scalars(
+        stmt.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit + 1)
+    )).all()
+    page = rows[:limit]
+    return {"items": [serialize_document(x) for x in page],
+            "next_cursor": encode_cursor(page[-1]) if len(rows) > limit else None}
+
+
+@app.get("/documents/stats")
+async def document_stats(user: CurrentUser, db: AsyncSession = Depends(session)):
+    rows = (await db.execute(
+        select(Document.status, Document.source_type, func.count())
+        .where(Document.owner_id == user.id)
+        .group_by(Document.status, Document.source_type)
+    )).all()
+    by_status: dict[str, int] = {}
+    by_source: dict[str, int] = {}
+    for status, source_type, count in rows:
+        by_status[status] = by_status.get(status, 0) + count
+        by_source[source_type] = by_source.get(source_type, 0) + count
+    return {"total": sum(by_status.values()), "by_status": by_status, "by_source": by_source}
 
 
 @app.get("/documents/{document_id}")
-async def document(document_id: uuid.UUID, user: Annotated[User, Depends(current_user)],
-                   db: AsyncSession = Depends(session)):
+async def document(document_id: uuid.UUID, user: CurrentUser, db: AsyncSession = Depends(session)):
     doc = await owned_document(db, document_id, user)
     payload = serialize_document(doc)
     payload["chunk_count"] = await db.scalar(
@@ -242,8 +428,7 @@ async def document(document_id: uuid.UUID, user: Annotated[User, Depends(current
 
 
 @app.put("/documents/{document_id}", status_code=202)
-async def update_document(document_id: uuid.UUID, body: Note,
-                          user: Annotated[User, Depends(current_user)],
+async def update_document(document_id: uuid.UUID, body: Note, user: WriteUser,
                           db: AsyncSession = Depends(session)):
     doc = await owned_document(db, document_id, user)
     doc.title, doc.source_type = body.title, body.source_type
@@ -253,7 +438,7 @@ async def update_document(document_id: uuid.UUID, body: Note,
 @app.post("/documents/{document_id}/versions", status_code=202)
 async def upload_document_version(
     document_id: uuid.UUID,
-    user: Annotated[User, Depends(current_user)],
+    user: WriteUser,
     file: UploadFile = File(...),
     source_type: SourceType = Form("file"),
     source_uri: str | None = Form(None),
@@ -267,33 +452,53 @@ async def upload_document_version(
 
 
 @app.post("/documents/{document_id}/reindex", status_code=202)
-async def reindex_document(document_id: uuid.UUID,
-                           user: Annotated[User, Depends(current_user)],
+async def reindex_document(document_id: uuid.UUID, user: WriteUser,
                            db: AsyncSession = Depends(session)):
     doc = await owned_document(db, document_id, user)
     doc.status, doc.error = "queued", None
     await db.commit()
+    await announce_queued(doc)
     index_document.delay(str(doc.id), doc.version)
     return serialize_document(doc)
 
 
 @app.delete("/documents/{document_id}", status_code=204)
-async def remove_document(document_id: uuid.UUID, user: Annotated[User, Depends(current_user)],
+async def remove_document(document_id: uuid.UUID, user: CurrentUser,
                           db: AsyncSession = Depends(session)):
     """Chunks (text, vectors, full-text index) cascade with the row, so search forgets the
     document in the same transaction."""
     doc = await owned_document(db, document_id, user)
     blob = Path(doc.blob_path) if doc.blob_path else None
+    version = doc.version
     await db.delete(doc)
     await db.commit()
     if blob:
         blob.unlink(missing_ok=True)
     await cache.invalidate_owner(str(user.id))
+    await events.publish(cache._client, str(user.id),
+                         {"document_id": str(document_id), "version": version, "stage": "deleted"})
+
+
+@app.get("/events")
+async def live_events(request: Request, user: CurrentUser):
+    """
+    Server-Sent Events with this user's indexing progress. The browser reads it with `fetch` so the
+    token travels in the Authorization header, never in a URL (which would end up in access logs).
+    """
+    try:
+        subscription = await events.subscribe(str(user.id))
+    except (redis.RedisError, OSError):
+        raise HTTPException(503, "Live updates are unavailable")
+    return StreamingResponse(
+        subscription.frames(request.is_disconnected),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/search")
 async def search(q: Annotated[str, Query(min_length=1, max_length=500)],
-                 user: Annotated[User, Depends(current_user)],
+                 user: SearchUser,
                  mode: Literal["keyword", "semantic", "hybrid"] = "hybrid",
                  source_type: list[SourceType] = Query(default=[]),
                  updated_after: datetime | None = None,
@@ -327,7 +532,7 @@ async def search(q: Annotated[str, Query(min_length=1, max_length=500)],
 
 
 @app.post("/admin/rebuild", status_code=202)
-async def rebuild(user: Annotated[User, Depends(current_user)], db: AsyncSession = Depends(session)):
+async def rebuild(user: CurrentUser, db: AsyncSession = Depends(session)):
     """Re-parses every document. Needed after a chunking or embedding-model change."""
     if user.role != "admin":
         raise HTTPException(403, "Admin role required")

@@ -206,7 +206,7 @@ async def test_rebuild_requires_admin(client, queue, register):
     await add_note(client, headers, "Doc", "rebuild me")
     await queue.drain()
     assert (await client.post("/admin/rebuild", headers=headers)).status_code == 403
-    me = (await client.get("/documents", headers=headers)).json()[0]
+    me = (await client.get("/documents", headers=headers)).json()["items"][0]
     async with Session() as db:
         owner = await db.scalar(select(Chunk.owner_id).where(Chunk.document_id == uuid.UUID(me["id"])))
         await db.execute(update(User).where(User.id == owner).values(role="admin"))

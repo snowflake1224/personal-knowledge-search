@@ -4,11 +4,11 @@ import asyncio
 import uuid
 
 from celery import Celery
-from sqlalchemy import select
 
 from .cache import invalidate_owner_sync
 from .core import settings
-from .db import Document, worker_sessionmaker
+from .db import worker_sessionmaker
+from .events import Publisher
 from .indexing import index_document as index
 from .indexing import requeue_stuck
 
@@ -31,14 +31,20 @@ def index_document(document_id: str, expected_version: int | None = None) -> str
 
 async def _run(document_id: uuid.UUID, expected_version: int | None) -> str:
     engine, sessions = worker_sessionmaker()
+    publisher = Publisher()
+
+    async def report(owner_id: str, doc_id: str, version: int, stage: str, **details) -> None:
+        if stage == "ready":
+            # Clear cached searches before clients hear `ready`, so the search they run next
+            # already sees the new chunks.
+            invalidate_owner_sync(owner_id)
+        await publisher.stage(owner_id, doc_id, version, stage, **details)
+
     try:
         async with sessions() as db:
-            outcome = await index(db, document_id, expected_version)
-            owner_id = await db.scalar(select(Document.owner_id).where(Document.id == document_id))
-        if owner_id:
-            invalidate_owner_sync(str(owner_id))
-        return outcome
+            return await index(db, document_id, expected_version, progress=report)
     finally:
+        await publisher.close()
         await engine.dispose()
 
 

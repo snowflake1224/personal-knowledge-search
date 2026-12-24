@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,6 +19,15 @@ class Settings(BaseSettings):
     embedding_cache_dir: str = "./data/models"
     deterministic_embeddings: bool = False
     cors_origins: str = "http://localhost:43100"
+    access_token_minutes: int = 15
+    refresh_token_days: int = 14
+    # The refresh cookie is scoped to /auth. "strict" works while the UI and API share a site
+    # (localhost on two ports counts as one site); a cross-site deployment needs "none" + secure.
+    refresh_cookie_secure: bool = False
+    refresh_cookie_samesite: Literal["strict", "lax", "none"] = "strict"
+    rate_limit_search_per_minute: int = 120
+    rate_limit_writes_per_minute: int = 120
+    rate_limit_login_per_minute: int = 10
 
 
 settings = Settings()
